@@ -1,95 +1,96 @@
 class_name Hud
 extends CanvasLayer
+## Race HUD container. Layout follows current motorsport-game conventions:
+##   top-left   timing tower        top-centre  start lights + engineer radio
+##   top-right  circuit overview    bottom-left tyre widget
+##   bottom-mid dash (rev lights, gear, speed, laps)    bottom-right  local track map with numbered turns
+## Every panel is a small `_draw` Control, so the whole HUD is a handful of 2D primitives per frame.
 
-var info := Label.new()
-var speed := Label.new()
-var help := Label.new()
-var board := Label.new()
-var banner := Label.new()
-var tyre := Label.new()
-var _lights: Array[ColorRect] = []
-var _light_box := HBoxContainer.new()
+var root := Control.new()
+var tower := TimingTower.new()
+var overview := OverviewMap.new()
+var local_map := LocalMap.new()
+var dash := Dash.new()
+var tyres := TyrePanel.new()
+var radio := RadioPanel.new()
+var card := StrategyCard.new()
+var lights := StartLights.new()
+var results := ResultsPanel.new()
+var help := HelpPanel.new()
+var toast_label := Label.new()
 
-
-func _ready() -> void:
-	info.position = Vector2(20, 16)
-	info.add_theme_font_size_override("font_size", 22)
-	add_child(info)
-
-	board.anchor_left = 1.0
-	board.anchor_right = 1.0
-	board.offset_left = -260
-	board.offset_right = -20
-	board.offset_top = 16
-	board.add_theme_font_size_override("font_size", 18)
-	add_child(board)
-
-	speed.anchor_left = 1.0
-	speed.anchor_right = 1.0
-	speed.anchor_top = 1.0
-	speed.anchor_bottom = 1.0
-	speed.offset_left = -300
-	speed.offset_right = -20
-	speed.offset_top = -120
-	speed.offset_bottom = -20
-	speed.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	speed.add_theme_font_size_override("font_size", 44)
-	add_child(speed)
-
-	help.anchor_top = 1.0
-	help.anchor_bottom = 1.0
-	help.offset_left = 20
-	help.offset_top = -40
-	help.offset_bottom = -10
-	help.add_theme_font_size_override("font_size", 16)
-	help.text = "W/S A/D drive   C camera   E weather   P pit   1-4 / T tyre   R reset   Enter restart   Esc quit"
-	add_child(help)
-
-	tyre.anchor_top = 1.0
-	tyre.anchor_bottom = 1.0
-	tyre.offset_left = 20
-	tyre.offset_top = -130
-	tyre.offset_bottom = -50
-	tyre.add_theme_font_size_override("font_size", 20)
-	add_child(tyre)
-
-	banner.anchor_left = 0.5
-	banner.anchor_right = 0.5
-	banner.anchor_top = 0.5
-	banner.anchor_bottom = 0.5
-	banner.offset_left = -300
-	banner.offset_right = 300
-	banner.offset_top = -180
-	banner.offset_bottom = 180
-	banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	banner.add_theme_font_size_override("font_size", 26)
-	add_child(banner)
-
-	_light_box.anchor_left = 0.5
-	_light_box.anchor_right = 0.5
-	_light_box.offset_left = -136
-	_light_box.offset_right = 136
-	_light_box.offset_top = 24
-	_light_box.add_theme_constant_override("separation", 8)
-	add_child(_light_box)
-	for i in 5:
-		var r := ColorRect.new()
-		r.custom_minimum_size = Vector2(48, 48)
-		r.color = Color(0.15, 0.15, 0.15)
-		_light_box.add_child(r)
-		_lights.append(r)
-	_light_box.visible = false
+var _toast_until := 0.0
 
 
-## Show `lit` red start lights; pass -1 to hide the gantry entirely.
-func set_lights(lit: int) -> void:
-	_light_box.visible = lit >= 0
-	for i in _lights.size():
-		_lights[i].color = Color(0.95, 0.05, 0.05) if i < lit else Color(0.15, 0.15, 0.15)
+func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraRig, engineer: RaceEngineer) -> void:
+	layer = 10
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(root)
+
+	tower.race = race
+	tower.weather = weather
+	overview.race = race
+	overview.track = track
+	overview.rig = rig
+	local_map.race = race
+	local_map.track = track
+	local_map.weather = weather
+	dash.race = race
+	dash.track = track
+	tyres.race = race
+	tyres.engineer = engineer
+	radio.engineer = engineer
+	card.engineer = engineer
+	lights.race = race
+	results.race = race
+	help.race = race
+
+	_place(tower, 0.0, 0.0, 14, 14, TimingTower.W, 250)
+	_place(overview, 1.0, 0.0, -(OverviewMap.W + 14), 14, OverviewMap.W, OverviewMap.H)
+	_place(local_map, 1.0, 1.0, -(LocalMap.W + 14), -(LocalMap.HEAD_H + LocalMap.MAP_H + 14), LocalMap.W, LocalMap.HEAD_H + LocalMap.MAP_H)
+	_place(dash, 0.5, 1.0, -Dash.W * 0.5, -(Dash.H + 10), Dash.W, Dash.H)
+	_place(tyres, 0.0, 1.0, 14, -(TyrePanel.H + 14), TyrePanel.W, TyrePanel.H)
+	_place(radio, 0.5, 0.0, -RadioPanel.W * 0.5, 118, RadioPanel.W, RadioPanel.H)
+	_place(card, 0.0, 0.0, 14, 300, StrategyCard.CARD_W, 240)
+	_place(lights, 0.5, 0.0, -StartLights.W * 0.5, 14, StartLights.W, StartLights.H)
+	_place(results, 0.5, 0.5, -ResultsPanel.W * 0.5, -230, ResultsPanel.W, 420)
+	_place(help, 0.5, 0.5, -HelpPanel.W * 0.5, -HelpPanel.H * 0.5, HelpPanel.W, HelpPanel.H)
+
+	toast_label.add_theme_font_size_override("font_size", 18)
+	toast_label.add_theme_color_override("font_color", UiStyle.YELLOW)
+	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_place(toast_label, 0.5, 0.0, -250, 84, 500, 28)
+	toast_label.visible = false
 
 
-func fmt_time(t: float) -> String:
-	if t < 0.0:
-		return "--:--.---"
-	return "%d:%06.3f" % [int(t / 60.0), fmod(t, 60.0)]
+func _place(c: Control, ax: float, ay: float, ox: float, oy: float, w: float, h: float) -> void:
+	c.anchor_left = ax
+	c.anchor_right = ax
+	c.anchor_top = ay
+	c.anchor_bottom = ay
+	c.offset_left = ox
+	c.offset_top = oy
+	c.offset_right = ox + w
+	c.offset_bottom = oy + h
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(c)
+
+
+func toast(text: String, seconds := 2.5) -> void:
+	toast_label.text = text
+	toast_label.visible = true
+	_toast_until = Time.get_ticks_msec() / 1000.0 + seconds
+
+
+func _process(_delta: float) -> void:
+	if toast_label.visible and Time.get_ticks_msec() / 1000.0 > _toast_until:
+		toast_label.visible = false
+
+
+func toggle_help() -> void:
+	help.forced = not help.forced
+
+
+static func fmt_time(t: float) -> String:
+	return UiStyle.fmt_time(t)

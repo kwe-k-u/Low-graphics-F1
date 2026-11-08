@@ -111,7 +111,7 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 		var limit := Track.PIT_LIMIT * 0.97
 		target_speed = minf(target_speed, sqrt(limit * limit + 2.0 * A_BRAKE_PIT * dist))
 	_apply_speed(target_speed, speed)
-	if race.verbose and entry.is_player and Engine.get_physics_frames() % 16 == 0:
+	if race.debug_ai and entry.is_player and Engine.get_physics_frames() % 16 == 0:
 		print("[ai] t=%.1f idx %d v %.1f tgt %.1f thr %.2f brk %.2f steer %.2f lat(signed,+right) %.1f g%d F %.2f/%.2f R %.2f/%.2f sx2 %.2f sy2 %.2f yaw %.2f beta %.1f" % [
 			race.race_time, idx, speed, target_speed, car.throttle_in, car.brake_in, car.steer_in,
 			(car.global_position - track.samples[idx]).dot(track.right_at(idx)) + 0.0 * lateral, car.gear_index,

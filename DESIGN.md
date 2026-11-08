@@ -15,6 +15,7 @@ inside one career that climbs the ladder from the academy (F3) to the top.
 | 1 | Drivable car, one track, 5 cameras, 4 weather types, lap timing | **done (scaffold)** |
 | 2 | AI opponents following the track spline, race start, grid, positions | **done** (8-car grid, start lights, 3 laps, live standings, results) |
 | 3 | Tyres (compounds, wear, temperature) + pit stops | **done** (damage still to do) |
+| 3b | Realistic handling, F1-style HUD, audio, race engineer, turn map | **done** |
 | 4 | More circuits (track `Resource`s), qualifying / race weekend flow | |
 | 5 | Career: series ladder, points, contract offers and negotiation UI | |
 | 6 | Team Principal mode: pit wall UI, strategy, radio orders, car upgrades | |
@@ -28,6 +29,33 @@ inside one career that climbs the ladder from the academy (F3) to the top.
   limiter-and-autopilot route in (so the player doesn't have to brake at the entry), stops on the pad, changes tyres
   (~2.4 s, occasionally a slow stop) and is handed back at the exit. **1-4 / T** choose the next set (or the starting set on the grid).
 - AI teams plan a stop for tyre wear / the mandatory rule and switch to wets or slicks after a random reaction delay when the weather turns.
+
+## Handling model (milestone 3b)
+`Car` is a `RigidBody3D` with four suspension rays, written after the open-source Godot vehicle projects
+[Godot Easy Vehicle Physics](https://github.com/DAShoe1/Godot-Easy-Vehicle-Physics),
+[Shift](https://github.com/kakoiihito/Shift) and [Godot-AdvancedVehicle](https://github.com/Dechode/Godot-AdvancedVehicle):
+spring + bump/rebound damper + anti-roll bar, tyre force from slip angle/ratio (Pacejka-style curve, friction-circle split,
+load sensitivity), wheel spin, engine torque curve, 8-speed auto gearbox, locking diff.
+Assists (all on by default): traction control, ABS, speed-sensitive steering with input smoothing, countersteer, stability control.
+`tools/handling_test.tscn` measures it headless: 0-100 km/h 3.5 s, 0-300 km/h 13 s, ~340 km/h top, 2.1 g braking,
+peak lateral grip 2.0 g @ 20 m/s -> 4.3 g @ 90 m/s (downforce), progressive limit, stable after a flick.
+Gotcha worth remembering: `RigidBody3D` damp mode defaults to *combine* with the project default (0.1/s) - set it to *replace*.
+
+## HUD, audio and race engineer (milestone 3b)
+- HUD (`scripts/ui/`): timing tower, dash with rev lights/gear/speed/pedals/lap times, tyre widget, start gantry, radio feed,
+  strategy card, classification, controls sheet, circuit overview, and a **local track-up map with numbered, colour-coded turns**
+  plus a "next turn / distance / advised speed" readout. All plain `_draw` primitives - no textures or shaders.
+- Race engineer (`race_engineer.gd`): radio calls for laps, gaps, tyre wear, weather, pit events, track limits; [G] opens the strategy
+  card (plan, wear rate, grip-cliff estimate, compound rule, rivals).
+- Audio (`scripts/audio/`): everything is synthesised at startup (~150 ms) - rpm-driven engine layers, tyre squeal, wind, rain, gravel,
+  shifts, wheel gun, thumps, start beeps, radio squelch, positional engines with Doppler. No asset files; swap in recordings later.
+- Low-end hardware: [F2] cycles Low/Medium/High (3D render scale, shadows, rain density). Measured on an Intel UHD 620 at 1280x720
+  with 8 cars: ~69 / 57 / 55 fps (`--bench`).
+
+## Dev tools
+`godot --path . -- <flags>`: `--selftest` (all-AI race then quit), `--solo`, `--storm`, `--storm-at=<s>`, `--shots=<dir>` (screenshot tour),
+`--quality=0..2`, `--bench`, `--mute`, `--ai-debug`. Headless handling rig: `godot --headless --path . tools/handling_test.tscn`.
+Add `--fixed-fps 120` to run headless races faster than real time. `tools/track_dump.gd` lists corners; `tools/audio_time.gd` times the sound bank.
 
 ## Architecture notes
 - `Car` is driver-agnostic: player, AI and (later) replay playback all feed the same three inputs.

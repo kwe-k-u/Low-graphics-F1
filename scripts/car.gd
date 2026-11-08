@@ -119,6 +119,9 @@ func _ready() -> void:
 	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	linear_damp = 0.0
 	angular_damp = 0.05
+	if not ai_ghosting:
+		contact_monitor = true      # the human's car reports contacts so audio can play a thump
+		max_contacts_reported = 4
 	var pm := PhysicsMaterial.new()
 	pm.friction = 0.3
 	pm.bounce = 0.0

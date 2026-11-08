@@ -5,6 +5,7 @@ extends Node3D
 
 const WIDTH := 16.0
 const STEP := 4.0
+const CORNER_RADIUS := 165.0   # anything tighter than this is a numbered corner
 
 # Pit lane: runs parallel to the start/finish straight on the right-hand side.
 const PIT_ENTRY_BACK := 26     # entry is this many samples before the line
@@ -25,13 +26,16 @@ const LAYOUT: Array[Vector2] = [
 
 var curve := Curve3D.new()
 var samples: PackedVector3Array
-var curvature: PackedFloat32Array  # per sample, rad/m
+var curvature: PackedFloat32Array  # per sample, rad/m (absolute)
+var curv_signed: PackedFloat32Array # + = right-hand turn
+var corners: Array[Dictionary] = [] # {number, start, apex, end, dir (+1 right), radius}
 var road_material: StandardMaterial3D
 
 
 func _ready() -> void:
 	_build_curve()
 	_compute_curvature()
+	_detect_corners()
 	_build_meshes()
 	_build_pit_lane()
 	_build_ground()
@@ -95,10 +99,96 @@ func lateral_distance(pos: Vector3, idx: int) -> float:
 func _compute_curvature() -> void:
 	var n := samples.size()
 	curvature.resize(n)
+	curv_signed.resize(n)
 	for i in n:
 		var a := tangent_at((i - 1 + n) % n)
 		var b := tangent_at((i + 1) % n)
 		curvature[i] = a.angle_to(b) / (2.0 * STEP)  # rad per metre
+		curv_signed[i] = -signf(a.cross(b).y) * curvature[i]   # viewed from above, clockwise = right turn
+
+
+## Group the curvature profile into numbered corners (R < CORNER_RADIUS), splitting at direction changes.
+func _detect_corners() -> void:
+	var n := samples.size()
+	var sm := PackedFloat32Array()
+	sm.resize(n)
+	for i in n:
+		var acc := 0.0
+		for o in range(-2, 3):
+			acc += curv_signed[(i + o + n) % n]
+		sm[i] = acc / 5.0
+	var thr := 1.0 / CORNER_RADIUS
+	var run_start := -1
+	var last_in := -100
+	var dir := 0
+	var runs: Array[Vector3i] = []     # start, end, dir
+	for i in n:
+		var inside := absf(sm[i]) > thr
+		var d := 1 if sm[i] > 0.0 else -1
+		if inside:
+			if run_start >= 0 and d != dir and i - last_in <= 1:
+				runs.append(Vector3i(run_start, last_in, dir))   # direction flipped: close and reopen
+				run_start = i
+			elif run_start < 0:
+				run_start = i
+			dir = d
+			last_in = i
+		elif run_start >= 0 and i - last_in > 3:
+			runs.append(Vector3i(run_start, last_in, dir))
+			run_start = -1
+	if run_start >= 0:
+		runs.append(Vector3i(run_start, last_in, dir))
+	# Long sweepers: cut at the deepest dip in curvature so each bend gets its own number.
+	var split: Array[Vector3i] = []
+	for r in runs:
+		var stack: Array[Vector3i] = [r]
+		while not stack.is_empty():
+			var cur: Vector3i = stack.pop_back()
+			if cur.y - cur.x < 36:
+				split.append(cur)
+				continue
+			var peak := 0.0
+			for i in range(cur.x, cur.y + 1):
+				peak = maxf(peak, absf(sm[i]))
+			var cut := -1
+			var cut_k := peak * 0.72
+			for i in range(cur.x + 10, cur.y - 9):
+				if absf(sm[i]) < cut_k:
+					cut = i
+					cut_k = absf(sm[i])
+			if cut < 0:
+				split.append(cur)
+			else:
+				stack.append(Vector3i(cur.x, cut - 1, cur.z))
+				stack.append(Vector3i(cut + 1, cur.y, cur.z))
+	split.sort_custom(func(a: Vector3i, b: Vector3i) -> bool: return a.x < b.x)
+	corners.clear()
+	for r in split:
+		if r.y - r.x < 3:
+			continue
+		var apex := r.x
+		var kmax := 0.0
+		for i in range(r.x, r.y + 1):
+			if absf(sm[i]) > kmax:
+				kmax = absf(sm[i])
+				apex = i
+		corners.append({"number": corners.size() + 1, "start": r.x, "apex": apex, "end": r.y,
+			"dir": r.z, "radius": 1.0 / maxf(kmax, 0.0001)})
+
+
+## The corner the car is in or approaching next: {corner, distance (m, 0 if inside)}.
+func next_corner(idx: int) -> Dictionary:
+	var n := samples.size()
+	var best := {}
+	var best_d := 1 << 30
+	for c in corners:
+		var ahead: int = (int(c["start"]) - idx + n) % n
+		var inside: bool = (idx - int(c["start"]) + n) % n <= (int(c["end"]) - int(c["start"]))
+		var d := 0 if inside else ahead
+		if d < best_d:
+			best_d = d
+			best = {"corner": c, "distance": float(d) * STEP, "inside": inside}
+	return best
 
 
 func distance_from_centre(pos: Vector3) -> float:

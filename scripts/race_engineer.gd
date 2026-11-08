@@ -1,0 +1,314 @@
+class_name RaceEngineer
+extends Node
+## The voice on the radio: watches the player's race and posts calls (lap summaries, tyre warnings,
+## weather, gaps, pit instructions) and builds the strategy report on request ([G]).
+## Text only for now; `radio` is emitted so the audio layer can play the radio squelch.
+
+signal radio(text: String, urgency: int)   # urgency: 0 info, 1 important, 2 urgent
+
+const MAX_MESSAGES := 6
+const WEAR_CALLS: Array[float] = [0.5, 0.7, 0.85]
+
+var race: RaceManager
+var track: Track
+var weather: WeatherSystem
+
+var messages: Array[Dictionary] = []    # {text, born, urgency}
+var plan := {}                          # {next, pit_lap, note, stops}
+var card_until := 0.0                   # strategy card visible until this time (s)
+
+var _prev_state := -1
+var _prev_lap := -1
+var _prev_wet := 0.0
+var _prev_set: TyreState
+var _set_start_time := 0.0
+var _wear_called := {}
+var _prev_pit_state := 0
+var _prev_pit_request := false
+var _gap_clock := 0.0
+var _cooldown := {}                     # key -> next allowed time (s)
+var _service_start := 0.0
+var _offtrack := 0.0
+var _best_overall := -1.0
+
+
+func _now() -> float:
+	return Time.get_ticks_msec() / 1000.0
+
+
+func say(text: String, urgency := 0) -> void:
+	messages.append({"text": text, "born": _now(), "urgency": urgency})
+	while messages.size() > MAX_MESSAGES:
+		messages.pop_front()
+	radio.emit(text, urgency)
+
+
+func _ready() -> void:
+	set_physics_process(false)
+
+
+func start() -> void:
+	set_physics_process(true)
+	_prev_wet = weather.wetness
+	_recompute_plan()
+
+
+func _can(key: String, gap: float) -> bool:
+	var t := _now()
+	if _cooldown.get(key, 0.0) > t:
+		return false
+	_cooldown[key] = t + gap
+	return true
+
+
+func _physics_process(delta: float) -> void:
+	var p := race.player
+	_watch_state(p)
+	_watch_laps(p)
+	_watch_tyres(p)
+	_watch_weather(p)
+	_watch_pit(p)
+	_gap_clock += delta
+	if _gap_clock >= 0.5:
+		_gap_clock = 0.0
+		_watch_gaps(p)
+	_watch_track_limits(p, delta)
+
+
+# ----------------------------------------------------------------- watchers
+
+func _watch_state(p: RaceEntry) -> void:
+	if race.state == _prev_state:
+		return
+	_prev_state = race.state
+	match race.state:
+		RaceManager.State.GRID:
+			_recompute_plan()
+			say("Radio check. You're P%d on %s tyres. %s" % [p.position, TyreState.compound_name(p.tyres.compound), _plan_sentence()], 0)
+		RaceManager.State.COUNTDOWN:
+			say("Lights are coming. Clean start, watch the car ahead.", 0)
+		RaceManager.State.RACING:
+			say("Lights out and away we go!", 1)
+		RaceManager.State.FINISHED:
+			var pen := " Penalty applied: +%ds for the compound rule." % int(p.penalty) if p.penalty > 0.0 else ""
+			say("Chequered flag! You finish P%d.%s" % [p.position, pen], 1)
+
+
+func _watch_laps(p: RaceEntry) -> void:
+	if p.lap_count == _prev_lap:
+		return
+	var lap := p.lap_count
+	_prev_lap = lap
+	if lap < 1 or race.state != RaceManager.State.RACING:
+		return
+	_recompute_plan()
+	var best_all := _best_overall_lap()
+	var tag := ""
+	if p.last_lap > 0.0 and absf(p.last_lap - best_all) < 0.001:
+		tag = " That's the fastest lap of the race!"
+	elif p.last_lap > 0.0 and absf(p.last_lap - p.best_lap) < 0.001:
+		tag = " Personal best."
+	var gaps := _neighbour_gaps(p)
+	say("Lap %d done: %s.%s You're P%d. %s" % [lap, Hud.fmt_time(p.last_lap), tag, p.position, gaps], 0)
+	if lap == RaceManager.LAPS - 1:
+		say("Final lap. Bring it home.", 1)
+	elif lap == int(ceil(RaceManager.LAPS / 2.0)) and not p.mandatory_done() and not p.pit_request and weather.wetness < 0.3:
+		say("Reminder: you must use a second compound or take +%ds. %s" % [int(RaceManager.MANDATORY_PENALTY), _plan_sentence()], 1)
+
+
+func _watch_tyres(p: RaceEntry) -> void:
+	if p.tyres != _prev_set:
+		_prev_set = p.tyres
+		_set_start_time = race.race_time
+		_wear_called.clear()
+		_recompute_plan()
+	if race.state != RaceManager.State.RACING or p.finished:
+		return
+	for th in WEAR_CALLS:
+		if p.tyres.wear >= th and not _wear_called.get(th, false):
+			_wear_called[th] = true
+			var pct := int(th * 100.0)
+			if th < 0.6:
+				say("Tyres at %d%%. Looking after them nicely." % pct, 0)
+			elif th < 0.8:
+				_recompute_plan()
+				say("Tyres at %d%%, grip is starting to fall away. %s" % [pct, _plan_sentence()], 1)
+			else:
+				say("Tyres at %d%%, they're falling off a cliff. Box, box!" % pct, 2)
+
+
+func _watch_weather(p: RaceEntry) -> void:
+	var w := weather.wetness
+	if absf(w - _prev_wet) > 0.001:
+		if w >= 0.5 and _prev_wet < 0.5:
+			if p.tyres.compound == TyreState.Compound.WET:
+				say("Rain's here. You're on the wets, good call.", 1)
+			else:
+				_recompute_plan()
+				say("Rain has started! Slicks lose about %d%% grip. Box for wets." % int((1.0 - weather.grip) * 100.0), 2)
+		elif w < 0.5 and _prev_wet >= 0.5:
+			say("The track is drying out. Slicks will be quicker soon.", 1)
+		elif w > _prev_wet:
+			say("Weather update: %s. Grip %d%%." % [weather.weather_name(), int(weather.grip * 100.0)], 0)
+		_prev_wet = w
+	if race.state == RaceManager.State.RACING and w >= 0.5 and p.tyres.compound != TyreState.Compound.WET \
+			and not p.pit_request and p.pit_state == RaceEntry.Pit.NONE and _can("wet_nag", 30.0):
+		say("You're on slicks in the wet! Box for wets - press P.", 2)
+
+
+func _watch_pit(p: RaceEntry) -> void:
+	if p.pit_request != _prev_pit_request:
+		_prev_pit_request = p.pit_request
+		if p.pit_request:
+			say("Copy, we'll fit %s tyres. Box next lap." % TyreState.compound_name(p.next_compound), 1)
+		elif p.pit_state == RaceEntry.Pit.NONE:
+			say("Stay out, stay out. Pit cancelled.", 0)
+	if p.pit_state != _prev_pit_state:
+		match p.pit_state:
+			RaceEntry.Pit.APPROACH:
+				say("Box box! Pit limiter, 80 km/h. We have control of the car.", 2)
+			RaceEntry.Pit.SERVICE:
+				_service_start = _now()
+			RaceEntry.Pit.EXITING:
+				say("%s tyres on. Stationary %.1f seconds. Go go go!" % [TyreState.compound_name(p.tyres.compound), _now() - _service_start], 1)
+			RaceEntry.Pit.NONE:
+				if _prev_pit_state == RaceEntry.Pit.EXITING:
+					_recompute_plan()
+					say("You're out. Watch the traffic into turn one. %s" % _plan_sentence(), 0)
+		_prev_pit_state = p.pit_state
+
+
+func _watch_gaps(p: RaceEntry) -> void:
+	if race.state != RaceManager.State.RACING or p.finished or p.pit_state != RaceEntry.Pit.NONE:
+		return
+	var ahead := _car_at(p.position - 1)
+	var behind := _car_at(p.position + 1)
+	var speed := maxf(p.car.forward_speed, 25.0)
+	if ahead != null:
+		var g := float(ahead.total - p.total) * Track.STEP / speed
+		if g < 0.8 and g > 0.0 and _can("close_ahead", 30.0):
+			say("Closing on %s, gap %.1f. Use the slipstream." % [ahead.name, g], 0)
+	if behind != null:
+		var g := float(p.total - behind.total) * Track.STEP / speed
+		if g < 0.6 and g > 0.0 and _can("close_behind", 30.0):
+			say("%s is right behind, %.1f seconds. Defend." % [behind.name, g], 1)
+
+
+func _watch_track_limits(p: RaceEntry, delta: float) -> void:
+	var on_track := p.in_pit_sequence() or track.lateral_distance(p.car.global_position, p.last_idx) < Track.WIDTH * 0.5 + 0.5
+	_offtrack = 0.0 if on_track else _offtrack + delta
+	if _offtrack > 1.5 and race.state == RaceManager.State.RACING and _can("limits", 25.0):
+		say("Careful, you're off the track. Keep it on the black stuff.", 1)
+
+
+# ----------------------------------------------------------------- strategy
+
+func _best_overall_lap() -> float:
+	var b := -1.0
+	for e in race.entries:
+		if e.best_lap > 0.0 and (b < 0.0 or e.best_lap < b):
+			b = e.best_lap
+	return b
+
+
+func _car_at(position: int) -> RaceEntry:
+	if position < 1 or position > race.order.size():
+		return null
+	return race.order[position - 1]
+
+
+func _neighbour_gaps(p: RaceEntry) -> String:
+	var speed := maxf(p.car.forward_speed, 25.0)
+	var parts: Array[String] = []
+	var ahead := _car_at(p.position - 1)
+	var behind := _car_at(p.position + 1)
+	if ahead != null:
+		parts.append("%s is %.1fs ahead" % [ahead.name, float(ahead.total - p.total) * Track.STEP / speed])
+	if behind != null:
+		parts.append("%s %.1fs behind" % [behind.name, float(p.total - behind.total) * Track.STEP / speed])
+	return (", ".join(parts) + ".") if not parts.is_empty() else "Clear track."
+
+
+func _avg_lap_time(p: RaceEntry) -> float:
+	if p.last_lap > 0.0:
+		return p.last_lap
+	return 32.0
+
+
+## Works out what we want to do about tyres and stores it in `plan`.
+func _recompute_plan() -> void:
+	var p := race.player
+	var lap_now := clampi(maxi(p.lap_count, 0) + 1, 1, RaceManager.LAPS)
+	var laps_left := RaceManager.LAPS - maxi(p.lap_count, 0)
+	var cur := p.tyres.compound
+	var wet := weather.wetness
+	var next: int = p.next_compound
+	var pit_lap := -1
+	var note := ""
+	var wear_rate := 0.0   # per lap
+	var laps_on_set := maxf((race.race_time - _set_start_time) / _avg_lap_time(p), 0.0) if race.is_racing() else 0.0
+	if laps_on_set > 0.3:
+		wear_rate = p.tyres.wear / laps_on_set
+	var to_cliff := 99.0 if wear_rate <= 0.001 else maxf((0.70 - p.tyres.wear) / wear_rate, 0.0)
+
+	if wet >= 0.5 and cur != TyreState.Compound.WET:
+		next = TyreState.Compound.WET
+		pit_lap = lap_now
+		note = "Track is wet: box for wets now."
+	elif wet < 0.2 and cur == TyreState.Compound.WET:
+		next = TyreState.Compound.HARD if laps_left <= 2 else TyreState.Compound.MEDIUM
+		pit_lap = lap_now
+		note = "Track is dry: swap the wets for slicks."
+	elif cur == TyreState.Compound.WET:
+		note = "Stay on the wets."
+	elif not p.mandatory_done():
+		next = TyreState.Compound.SOFT if laps_left <= 2 else (TyreState.Compound.HARD if cur != TyreState.Compound.HARD else TyreState.Compound.MEDIUM)
+		pit_lap = clampi(lap_now + int(floor(minf(to_cliff, 8.0))), lap_now, maxi(RaceManager.LAPS - 1, lap_now))
+		note = "Mandatory second compound: pit around lap %d for %s." % [pit_lap, TyreState.compound_name(next)]
+	elif p.tyres.wear + wear_rate * laps_left > 0.88 and wear_rate > 0.001:
+		next = TyreState.Compound.SOFT if laps_left <= 2 else TyreState.Compound.MEDIUM
+		pit_lap = clampi(lap_now + int(floor(minf(to_cliff, 8.0))), lap_now, maxi(RaceManager.LAPS - 1, lap_now))
+		note = "Tyres won't make the flag: pit around lap %d." % pit_lap
+	else:
+		note = "Rules satisfied and the tyres will last: no more stops."
+	plan = {"next": next, "pit_lap": pit_lap, "note": note, "wear_rate": wear_rate, "to_cliff": to_cliff}
+	# Keep the pit-stop selection in step with the plan unless the player already asked for a set.
+	if not p.pit_request and pit_lap > 0:
+		p.next_compound = next
+
+
+func _plan_sentence() -> String:
+	return plan.get("note", "")
+
+
+## Lines for the strategy card ([G]).
+func strategy_lines() -> Array[String]:
+	_recompute_plan()
+	var p := race.player
+	var lines: Array[String] = []
+	var lap_now := clampi(maxi(p.lap_count, 0) + 1, 1, RaceManager.LAPS)
+	lines.append("Lap %d of %d   |   P%d   |   %s" % [lap_now, RaceManager.LAPS, p.position, weather.weather_name()])
+	lines.append("Tyres: %s, %d%% worn, %s.   Next set: %s" % [
+		TyreState.compound_name(p.tyres.compound), int(p.tyres.wear * 100.0), p.tyres.temp_label(),
+		TyreState.compound_name(p.next_compound)])
+	lines.append("Plan: " + plan.get("note", ""))
+	var rate: float = plan.get("wear_rate", 0.0)
+	if rate > 0.001:
+		lines.append("Wear: about %d%% per lap, grip cliff in ~%.1f laps." % [int(rate * 100.0), plan.get("to_cliff", 0.0)])
+	lines.append("Compound rule: %s" % ("done" if p.mandatory_done() else "NOT yet satisfied (+%ds penalty)" % int(RaceManager.MANDATORY_PENALTY)))
+	lines.append("Pit: %s" % ("requested - will box at the next entry" if p.pit_request else "not requested  [P] to call it"))
+	var rivals: Array[String] = []
+	for i in mini(3, race.order.size()):
+		var e := race.order[i]
+		rivals.append("P%d %s %s%s" % [i + 1, e.name, TyreState.compound_letter(e.tyres.compound), (" x%d" % e.pit_stops) if e.pit_stops > 0 else ""])
+	lines.append("Front runners: " + "   ".join(rivals))
+	lines.append(_neighbour_gaps(p))
+	return lines
+
+
+## [G]: radio the plan and open the strategy card for a few seconds.
+func request_report() -> void:
+	_recompute_plan()
+	var p := race.player
+	card_until = _now() + 12.0
+	say("Strategy: %s Tyres %d%%. %s" % [_plan_sentence(), int(p.tyres.wear * 100.0), _neighbour_gaps(p)], 1)

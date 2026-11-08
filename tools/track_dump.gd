@@ -17,4 +17,6 @@ func _initialize() -> void:
 			print(line)
 			line = ""
 	print(line)
+	for c in track.corners:
+		print("T%d %s apex %d (samples %d-%d) R%.0f" % [c["number"], "R" if c["dir"] > 0 else "L", c["apex"], c["start"], c["end"], c["radius"]])
 	quit()

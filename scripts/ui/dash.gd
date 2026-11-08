@@ -1,0 +1,108 @@
+class_name Dash
+extends Control
+## Bottom-centre driver display: rev lights, gear, speed, pedals, lap times and warnings.
+
+const W := 560.0
+const H := 176.0
+
+var race: RaceManager
+var track: Track
+
+var _blink := 0.0
+
+
+func _init() -> void:
+	custom_minimum_size = Vector2(W, H)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+func _process(delta: float) -> void:
+	_blink += delta
+	queue_redraw()
+
+
+func _draw() -> void:
+	if race == null:
+		return
+	var p := race.player
+	var car := p.car
+	UiStyle.panel(self, Rect2(0, 26, W, H - 26), UiStyle.BG, 12)
+
+	# --- rev lights: 5 green, 5 red, 5 blue, flashing blue at the limiter.
+	var frac := clampf((car.rpm - 8500.0) / (14400.0 - 8500.0), 0.0, 1.0)
+	var lit := int(round(frac * 15.0))
+	var flash := car.rpm > 14600.0 and int(_blink * 12.0) % 2 == 0
+	for i in 15:
+		var base := UiStyle.GREEN if i < 5 else (UiStyle.RED if i < 10 else UiStyle.BLUE)
+		var on := (i < lit) and not (car.rpm > 14600.0 and not flash)
+		var c := base if on else Color(0.14, 0.15, 0.18)
+		draw_circle(Vector2(85.0 + i * 26.0, 40.0), 8.0, c)
+
+	# --- warnings strip above the panel
+	var warn := ""
+	var warn_col := UiStyle.YELLOW
+	match p.pit_state:
+		RaceEntry.Pit.APPROACH:
+			warn = "PIT ENTRY  -  LIMITER"
+		RaceEntry.Pit.IN_LANE, RaceEntry.Pit.EXITING:
+			warn = "PIT LANE  80 KM/H"
+		RaceEntry.Pit.SERVICE:
+			warn = "PIT STOP  %.1f" % maxf(p.pit_timer, 0.0)
+		_:
+			var on_track := track.lateral_distance(car.global_position, p.last_idx) < Track.WIDTH * 0.5 + 0.5
+			if not on_track and race.is_racing():
+				warn = "TRACK LIMITS"
+				warn_col = UiStyle.RED
+			elif p.pit_request:
+				warn = "BOX BOX  -  %s" % TyreState.compound_name(p.next_compound).to_upper()
+				warn_col = UiStyle.PURPLE
+			elif car.slip > 1.6 and car.speed_kmh() > 40.0:
+				warn = "SLIDING"
+				warn_col = UiStyle.RED
+	if warn != "":
+		var w := UiStyle.text_size(warn, 15).x + 28.0
+		UiStyle.panel(self, Rect2((W - w) * 0.5, 0, w, 22), Color(warn_col.r * 0.3, warn_col.g * 0.3, warn_col.b * 0.3, 0.92), 5, warn_col, 1)
+		UiStyle.text(self, warn, Vector2(W * 0.5, 17), 15, warn_col, HORIZONTAL_ALIGNMENT_CENTER, w)
+
+	# --- lap timing (left)
+	var cur := race.race_time - p.lap_start if p.lap_count >= 0 else race.race_time
+	UiStyle.text(self, "LAP TIME", Vector2(18, 74), 11, UiStyle.DIM)
+	UiStyle.text(self, UiStyle.fmt_time(cur), Vector2(18, 98), 25)
+	var best_all := _best_overall()
+	var last_col := UiStyle.TEXT
+	if p.last_lap > 0.0 and absf(p.last_lap - best_all) < 0.001:
+		last_col = UiStyle.PURPLE
+	elif p.last_lap > 0.0 and absf(p.last_lap - p.best_lap) < 0.001:
+		last_col = UiStyle.GREEN
+	UiStyle.text(self, "LAST", Vector2(18, 124), 11, UiStyle.DIM)
+	UiStyle.text(self, UiStyle.fmt_time(p.last_lap), Vector2(60, 124), 16, last_col)
+	UiStyle.text(self, "BEST", Vector2(18, 148), 11, UiStyle.DIM)
+	UiStyle.text(self, UiStyle.fmt_time(p.best_lap), Vector2(60, 148), 16,
+		UiStyle.PURPLE if (p.best_lap > 0.0 and absf(p.best_lap - best_all) < 0.001) else UiStyle.TEXT)
+
+	# --- pedals
+	_pedal(Rect2(184, 64, 10, 84), car.brake_in, UiStyle.RED)
+	_pedal(Rect2(200, 64, 10, 84), car.throttle_in, UiStyle.GREEN)
+
+	# --- gear (centre)
+	UiStyle.text(self, car.gear_text(), Vector2(W * 0.5 + 6, 134), 84, UiStyle.TEXT, HORIZONTAL_ALIGNMENT_CENTER, 80)
+	UiStyle.text(self, "GEAR", Vector2(W * 0.5 + 6, 150), 11, UiStyle.DIM, HORIZONTAL_ALIGNMENT_CENTER, 80)
+
+	# --- speed (right)
+	UiStyle.text(self, "%d" % int(car.speed_kmh()), Vector2(W - 30, 112), 58, UiStyle.TEXT, HORIZONTAL_ALIGNMENT_RIGHT, 150)
+	UiStyle.text(self, "KM/H", Vector2(W - 30, 134), 13, UiStyle.DIM, HORIZONTAL_ALIGNMENT_RIGHT, 150)
+	UiStyle.text(self, "%d rpm" % (int(car.rpm / 100.0) * 100), Vector2(W - 30, 152), 12, UiStyle.DIM, HORIZONTAL_ALIGNMENT_RIGHT, 150)
+
+
+func _pedal(r: Rect2, v: float, c: Color) -> void:
+	draw_rect(r, Color(0.14, 0.15, 0.18))
+	var h := r.size.y * clampf(v, 0.0, 1.0)
+	draw_rect(Rect2(r.position.x, r.end.y - h, r.size.x, h), c)
+
+
+func _best_overall() -> float:
+	var b := -1.0
+	for e in race.entries:
+		if e.best_lap > 0.0 and (b < 0.0 or e.best_lap < b):
+			b = e.best_lap
+	return b

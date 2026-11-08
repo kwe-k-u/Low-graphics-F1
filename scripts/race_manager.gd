@@ -21,6 +21,7 @@ var track: Track
 var weather: WeatherSystem
 var verbose := false        # print race events (used by the headless self-test)
 var player_ai := false      # let the AI drive the player's car (self-test)
+var debug_ai := false       # print the player-AI's telemetry (--ai-debug)
 var solo := false           # test hook: only the player's car on the grid
 
 var entries: Array[RaceEntry] = []
@@ -119,7 +120,7 @@ func _physics_process(delta: float) -> void:
 
 	if state == State.RACING and player.finished:
 		_since_player_finish += delta
-		if finish_order.size() == entries.size() or _since_player_finish > 12.0:
+		if finish_order.size() == entries.size() or _since_player_finish > 45.0:
 			state = State.FINISHED
 			if verbose:
 				_print_results()

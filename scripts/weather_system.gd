@@ -17,6 +17,8 @@ var current: int = Type.CLEAR
 var grip := 1.0      # grip slick tyres get on this surface
 var wetness := 0.0   # 0 dry .. 1 flooded
 var follow: Node3D
+var rain_scale := 1.0
+var _quality := 1
 
 var _env := Environment.new()
 var _sky_mat := ProceduralSkyMaterial.new()
@@ -67,6 +69,15 @@ func _ready() -> void:
 	apply(Type.CLEAR)
 
 
+## 0 = low (no shadows, light rain), 1 = medium, 2 = high.
+func set_quality(level: int) -> void:
+	_quality = level
+	_sun.shadow_enabled = level >= 1
+	_sun.directional_shadow_max_distance = [60.0, 90.0, 150.0][level]
+	rain_scale = [0.35, 0.65, 1.0][level]
+	apply(current)
+
+
 func cycle() -> void:
 	apply((current + 1) % PRESETS.size())
 
@@ -90,7 +101,7 @@ func apply(type: int) -> void:
 	var count: int = p["rain"]
 	_rain.emitting = count > 0
 	if count > 0:
-		_rain.amount = count
+		_rain.amount = maxi(int(count * rain_scale), 50)
 	changed.emit(grip, p["wet"])
 
 
