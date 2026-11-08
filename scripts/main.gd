@@ -8,6 +8,7 @@ var race: RaceManager
 var rig: CameraRig
 var weather: WeatherSystem
 var engineer: RaceEngineer
+var line: RacingLine
 var hud: Hud
 var audio: RaceAudio
 
@@ -28,6 +29,7 @@ var _shots: Array[Dictionary] = [
 	{"name": "4_tcam", "rt": 12.0, "cam": 2},
 	{"name": "5_nose", "rt": 14.0, "cam": 3},
 	{"name": "6_tv", "rt": 16.0, "cam": 4},
+	{"name": "6b_chase_line", "rt": 18.0, "cam": 0},
 	{"name": "7_strategy", "rt": 20.0, "cam": 0, "report": true},
 	{"name": "8_chase_storm", "rt": 23.0, "cam": 0, "storm": true},
 ]
@@ -73,6 +75,12 @@ func _ready() -> void:
 	rig.track = track
 	add_child(rig)
 
+	line = RacingLine.new()
+	line.track = track
+	line.race = race
+	line.weather = weather
+	add_child(line)
+
 	engineer = RaceEngineer.new()
 	engineer.race = race
 	engineer.track = track
@@ -81,7 +89,7 @@ func _ready() -> void:
 
 	hud = Hud.new()
 	add_child(hud)
-	hud.setup(race, track, weather, rig, engineer)
+	hud.setup(race, track, weather, rig, engineer, line)
 
 	var headless := DisplayServer.get_name() == "headless"
 	if not headless:
@@ -111,7 +119,7 @@ func _setup_input() -> void:
 		"steer_left": [KEY_A, KEY_LEFT], "steer_right": [KEY_D, KEY_RIGHT],
 		"camera": [KEY_C], "weather": [KEY_E], "reset": [KEY_R], "restart": [KEY_ENTER, KEY_KP_ENTER],
 		"pit": [KEY_P], "tyre_next": [KEY_T], "strategy": [KEY_G], "help": [KEY_H], "mute": [KEY_M],
-		"quality": [KEY_F2],
+		"quality": [KEY_F2], "line": [KEY_L],
 		"tyre_0": [KEY_1], "tyre_1": [KEY_2], "tyre_2": [KEY_3], "tyre_3": [KEY_4],
 	}
 	for action: String in keys:
@@ -166,6 +174,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("mute"):
 		if audio != null:
 			hud.toast("Sound OFF" if audio.toggle_mute() else "Sound ON")
+	elif event.is_action_pressed("line"):
+		line.visible = not line.visible
+		hud.toast("Racing line: %s" % ("ON" if line.visible else "OFF"))
 	elif event.is_action_pressed("quality"):
 		_apply_quality((quality + 1) % 3)
 		hud.toast("Graphics: %s" % ["LOW", "MEDIUM", "HIGH"][quality])

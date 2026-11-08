@@ -50,10 +50,14 @@ func _build_curve() -> void:
 		var idx := i % n
 		var t := (pts[(idx + 1) % n] - pts[(idx - 1 + n) % n]) * 0.2
 		curve.add_point(pts[idx], -t, t)
-	curve.bake_interval = STEP
-	samples = curve.get_baked_points()
-	samples.remove_at(samples.size() - 1)  # last point duplicates the first
-
+	curve.bake_interval = 1.0
+	# Godot's baked points are NOT evenly spaced (extra points on curves), and everything downstream assumes
+	# STEP metres between samples, so resample the curve at exactly even distances.
+	var length := curve.get_baked_length()
+	var count := int(round(length / STEP))
+	samples = PackedVector3Array()
+	for i in count:
+		samples.append(curve.sample_baked(float(i) / count * length, true))
 
 func right_at(i: int) -> Vector3:
 	var n := samples.size()

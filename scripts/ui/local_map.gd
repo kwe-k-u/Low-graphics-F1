@@ -13,6 +13,7 @@ const SAMPLES_AHEAD := 150
 var race: RaceManager
 var track: Track
 var weather: WeatherSystem
+var line: RacingLine
 
 var _origin := Vector2(W * 0.5, HEAD_H + MAP_H * 0.72)
 
@@ -68,6 +69,17 @@ func _draw() -> void:
 	draw_polyline(ahead, Color(0.62, 0.65, 0.72), 9.0, true)
 	draw_polyline(behind, Color(0.12, 0.13, 0.16), 6.0, true)
 	draw_polyline(ahead, Color(0.16, 0.17, 0.21), 6.0, true)
+
+	# --- racing line overlay: green = throttle, yellow = hold, red = brake
+	if line != null and line.visible:
+		var seg := PackedVector2Array()
+		var cols := PackedColorArray()
+		for o in range(-6, SAMPLES_AHEAD):
+			var k := (idx + o + n) % n
+			seg.append(_to_map(line.points[k], origin_w, fwd, right))
+			seg.append(_to_map(line.points[(k + 1) % n], origin_w, fwd, right))
+			cols.append(line.color_for(line.actions[k]))
+		draw_multiline_colors(seg, cols, 2.5, true)
 
 	# --- pit lane (thin blue line) while it is in view
 	var pit_pts := PackedVector2Array()
@@ -132,13 +144,20 @@ func _draw() -> void:
 		var hint := "%s  R%d m" % [_severity_name(rad), int(rad)]
 		if not bool(nc["inside"]):
 			UiStyle.text(self, "%d m" % int(round(dist / 10.0) * 10.0), Vector2(W - 10, 16), 15, UiStyle.TEXT, HORIZONTAL_ALIGNMENT_RIGHT, 80)
-		UiStyle.text(self, hint + "   ~%d km/h" % _advised_kmh(rad), Vector2(10, 31), 11, UiStyle.DIM)
+		UiStyle.text(self, hint + "   ~%d km/h" % _advised_for(c), Vector2(10, 31), 11, UiStyle.DIM)
 	UiStyle.panel(self, Rect2(0, 0, W, HEAD_H + MAP_H), Color(0, 0, 0, 0), 10, Color(0.3, 0.33, 0.4, 0.9), 1)
 
 
 func _to_map(world: Vector3, origin_w: Vector3, fwd: Vector3, right: Vector3) -> Vector2:
 	var rel := world - origin_w
 	return _origin + Vector2(rel.dot(right), -rel.dot(fwd)) * SCALE
+
+
+## Advised speed for a corner: from the racing line's profile when it exists.
+func _advised_for(c: Dictionary) -> int:
+	if line != null:
+		return int(round(line.speeds[int(c["apex"])] * 3.6 / 5.0) * 5.0)
+	return _advised_kmh(float(c["radius"]))
 
 
 ## A comfortable (not maximum) speed for a corner of this radius in current grip.

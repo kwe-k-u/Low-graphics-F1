@@ -91,19 +91,30 @@ static func _bandpass(d: PackedFloat32Array, fc: float, q: float) -> PackedFloat
 
 
 ## Periodic engine tone. `f0` must give whole cycles in the 0.5 s loop (any even number of Hz).
+## Kept deliberately soft: normalised harmonics, mild saturation, low-passed, and a low peak level so that
+## nine engines on the grid add up to something pleasant instead of clipping.
 static func engine(f0: float, harmonics: Array, drive: float, rasp: float) -> AudioStreamWAV:
 	var n := RATE / 2
 	var d := PackedFloat32Array()
 	d.resize(n)
 	var noise := _lowpass(_white(n, 11), 2500.0)
+	var total := 0.0
+	for h in harmonics:
+		total += float(h)
 	for i in n:
 		var t := float(i) / RATE
 		var s := 0.0
 		for h in harmonics.size():
 			s += float(harmonics[h]) * sin(TAU * f0 * (h + 1) * t + h * 0.9)
+		s /= total
 		var burble := 1.0 + 0.10 * sin(TAU * (f0 * 0.2) * t)            # uneven firing = life (whole cycles per loop)
-		d[i] = tanh(drive * s * burble + rasp * noise[i] * 2.5)
-	return _wav(_normalize(d, 0.85), true)
+		d[i] = tanh(drive * s * burble + rasp * noise[i])
+	# Filter two periods and keep the second: the filter has settled, so the loop seam is click-free.
+	var twice := PackedFloat32Array()
+	twice.append_array(d)
+	twice.append_array(d)
+	twice = _lowpass(twice, 2800.0)
+	return _wav(_normalize(twice.slice(n), 0.45), true)
 
 
 static func tyre_squeal() -> AudioStreamWAV:
@@ -154,14 +165,14 @@ static func beep(freq: float, seconds: float) -> AudioStreamWAV:
 		var t := float(i) / RATE
 		var env := minf(t / 0.005, 1.0) * minf((seconds - t) / 0.03, 1.0)
 		d[i] = sin(TAU * freq * t) * env
-	return _wav(_normalize(d, 0.7))
+	return _wav(_normalize(d, 0.45))
 
 
 static func shift() -> AudioStreamWAV:
 	var d := _env_noise(0.16, 700.0, 0.8, 22.0, 61)
 	for i in d.size():
 		d[i] += 0.9 * sin(TAU * 80.0 * float(i) / RATE) * exp(-30.0 * float(i) / RATE)
-	return _wav(_normalize(d, 0.8))
+	return _wav(_normalize(d, 0.6))
 
 
 static func thump() -> AudioStreamWAV:
@@ -183,9 +194,9 @@ static func wheel_gun() -> AudioStreamWAV:
 
 
 static func radio() -> AudioStreamWAV:
-	var d := _env_noise(0.2, 1800.0, 1.0, 14.0, 91)
+	var d := _env_noise(0.14, 1500.0, 0.9, 22.0, 91)
 	for i in d.size():
 		var t := float(i) / RATE
-		if t < 0.05:
-			d[i] += 1.3 * sin(TAU * 1500.0 * t)
-	return _wav(_normalize(d, 0.6))
+		if t < 0.045:
+			d[i] += 0.9 * sin(TAU * 1200.0 * t) * (1.0 - t / 0.045)
+	return _wav(_normalize(_lowpass(d, 3200.0), 0.4))

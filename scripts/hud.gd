@@ -22,7 +22,7 @@ var toast_label := Label.new()
 var _toast_until := 0.0
 
 
-func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraRig, engineer: RaceEngineer) -> void:
+func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraRig, engineer: RaceEngineer, line: RacingLine = null) -> void:
 	layer = 10
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -36,6 +36,7 @@ func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraR
 	local_map.race = race
 	local_map.track = track
 	local_map.weather = weather
+	local_map.line = line
 	dash.race = race
 	dash.track = track
 	tyres.race = race

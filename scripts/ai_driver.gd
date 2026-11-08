@@ -4,7 +4,7 @@ extends Node
 ## toward a point ahead, and a speed profile from track curvature.
 ## Also drives ANY car (including the player's) through the pit sequence.
 
-const GRIP_FRACTION := 0.50  # share of the tyres' grip the AI plans to use at skill 1 (real peak is ~1.0; margin for slides)
+const GRIP_FRACTION := 0.78  # share of the tyres' grip the AI plans to use at skill 1 (real peak is ~1.0; margin for slides)
 const A_BRAKE := 14.0    # braking deceleration the AI plans for (m/s^2)
 const A_BRAKE_PIT := 8.0 # planned deceleration when slowing for the pit limiter
 const WHEELBASE := 3.0

@@ -52,6 +52,19 @@ Gotcha worth remembering: `RigidBody3D` damp mode defaults to *combine* with the
 - Low-end hardware: [F2] cycles Low/Medium/High (3D render scale, shadows, rain density). Measured on an Intel UHD 620 at 1280x720
   with 8 cars: ~69 / 57 / 55 fps (`--bench`).
 
+## Racing line (milestone 3c)
+`RacingLine` solves a minimum-curvature line inside the track limits (coarse-to-fine relaxation, ~100 ms at startup), then builds an
+advised-speed profile from the car's grip/downforce with braking and acceleration limits. It is drawn as a dashed ribbon on the road
+(green = throttle, yellow = hold/lift, red = brake) and as an overlay on the turn map; [L] toggles it. Speeds refresh as the tyres wear
+or the weather changes, and the map's "advised km/h" comes from the same profile.
+
+## Gotchas learned
+- `Curve3D.get_baked_points()` is **not evenly spaced** (2-4 m here). Everything downstream assumes `Track.STEP` metres between samples,
+  so `Track` resamples the curve at exact 4 m intervals. Before this was fixed, curvature, gaps and pit lengths were off by up to 1.5x
+  and the AI needed a huge safety margin; after it, AI races are clean.
+- Audio: engine loops once had RMS 0.6 (near-square waves) and nine of them on the grid clipped. `tools/audio_metrics.gd` prints rms/peak/hf share;
+  the mix now fades in, hushes the grid, and has a master limiter.
+
 ## Dev tools
 `godot --path . -- <flags>`: `--selftest` (all-AI race then quit), `--solo`, `--storm`, `--storm-at=<s>`, `--shots=<dir>` (screenshot tour),
 `--quality=0..2`, `--bench`, `--mute`, `--ai-debug`. Headless handling rig: `godot --headless --path . tools/handling_test.tscn`.
