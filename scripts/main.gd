@@ -49,6 +49,7 @@ func _ready() -> void:
 	race.weather = weather
 	race.verbose = selftest
 	race.player_ai = selftest
+	race.solo = "--solo" in OS.get_cmdline_user_args()
 	add_child(race)
 	weather.follow = race.player.car
 

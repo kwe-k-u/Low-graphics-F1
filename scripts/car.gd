@@ -14,13 +14,16 @@ extends RigidBody3D
 var throttle_in := 0.0   # 0..1
 var brake_in := 0.0      # 0..1
 var steer_in := 0.0      # -1 left .. +1 right
-var driver_assists := true     # human-style steering smoothing + countersteer (AI turns this off)
+var driver_assists := true     # human-style steering smoothing (the AI steers directly)
+var countersteer := true       # steer into a slide automatically, for every driver
 var traction_control := true
+var stability_assist := 1.0     # 0..1 yaw-stability control (only fights excess rotation = oversteer)
 var abs_enabled := true
 
 var grip := 1.0          # tyre/surface multiplier, set by the race controller
 var locked := false      # grid / pit service: brakes held, inputs ignored
 var body_color := Color(0.85, 0.05, 0.05)
+var ai_ghosting := false # set before adding to the tree: AI cars don't collide with each other
 
 # ---- read-only state
 var forward_speed := 0.0  # m/s along the car's nose (+Z is forward)
@@ -71,10 +74,12 @@ const DOWNSHIFT_RPM := 6500.0
 const DRIVE_EFF := 0.92
 const REVERSE_RATIO := 10.0
 const GEAR_RATIOS: Array[float] = [15.5, 11.6, 9.2, 7.5, 6.3, 5.5, 4.9, 4.4]
+const ESC_K := 2500.0       # Nm per rad/s of excess yaw rate
+const ESC_MAX := 5000.0
 const LSD_K := 25.0
 const LSD_MAX := 800.0
-const BRAKE_FRONT := 3600.0
-const BRAKE_REAR := 2400.0
+const BRAKE_FRONT := 4300.0
+const BRAKE_REAR := 1700.0   # forward bias: braking while cornering must not unsettle the rear
 
 # Wheel order: 0/1 front (right/left), 2/3 rear. Nose is +Z, +X is the car's left.
 const WHEEL_POS: Array[Vector3] = [
@@ -105,8 +110,10 @@ func _ready() -> void:
 	center_of_mass = Vector3(0, -0.3, -0.05)
 	inertia = Vector3(1100, 1100, 450)   # pitch, yaw, roll
 	can_sleep = false
-	collision_layer = 2          # cars; the track and ground are layer 1
-	collision_mask = 3
+	# Layers: 1 = track/ground, 2 = the human's car, 4 = AI cars. AI cars ghost through each other
+	# (keeps the field flowing through tight corners and the pit lane) but still collide with the player.
+	collision_layer = 4 if ai_ghosting else 2
+	collision_mask = 1 | (2 if ai_ghosting else 4)
 	# Godot's default 0.1/s damping (combined with the project default) would eat ~6 m/s^2 at 60 m/s.
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
@@ -316,6 +323,9 @@ func _physics_process(delta: float) -> void:
 			fx = fmag * sx / s       # friction circle: the combined force is split by slip direction
 			fy = -fmag * sy / s
 		worst = maxf(worst, s)
+		dbg["s%d" % i] = s
+		dbg["sx%d" % i] = sx
+		dbg["sy%d" % i] = sy
 
 		# Stability clamps (an explicit solver can't apply more than "stop this corner this step").
 		var fy_max := 0.5 * wheel_m * absf(vs) / dt
@@ -338,9 +348,29 @@ func _physics_process(delta: float) -> void:
 		apply_force(force, contact - global_position)
 
 	slip = worst
+	_stability_control()
 	for i in 4:
 		_prev_raw[i] = _raw[i]
 	_update_wheel_visuals(dt)
+
+
+## Fights yaw rate beyond what the steering and the tyres can explain (a spin starting).
+func _stability_control() -> void:
+	if stability_assist <= 0.0 or forward_speed < 12.0 or locked:
+		return
+	var yaw := angular_velocity.dot(global_basis.y)
+	var v := forward_speed
+	var yaw_kin := v * tan(steering) / 3.0                       # what the front wheels ask for
+	var a_max := 9.81 * (1.6 + 0.03 * v) * grip                  # measured lateral capability fit
+	var yaw_cap := a_max / v
+	var yaw_ok := clampf(yaw_kin * 1.5, -yaw_cap, yaw_cap)       # allow some slip-angle overshoot
+	var excess := 0.0
+	if yaw > yaw_ok + 0.12:
+		excess = yaw - (yaw_ok + 0.12)
+	elif yaw < yaw_ok - 0.12:
+		excess = yaw - (yaw_ok - 0.12)
+	if excess != 0.0:
+		apply_torque(-global_basis.y * clampf(ESC_K * excess, -ESC_MAX, ESC_MAX) * stability_assist)
 
 
 func _update_steering(dt: float) -> void:
@@ -354,10 +384,12 @@ func _update_steering(dt: float) -> void:
 	else:
 		_steer_f = steer_in
 	var angle := -target * max_steer_angle()
-	if driver_assists and forward_speed > 8.0:
-		# Countersteer assist: steer toward the direction of travel when the rear steps out.
+	if countersteer and forward_speed > 8.0:
+		# Countersteer assist: only in a genuine slide (> ~4 deg body sideslip). Normal cornering at the
+		# limit already carries 2-3 deg of sideslip and must not be fought.
 		var beta := atan2(linear_velocity.dot(global_basis.x), forward_speed)
-		angle += clampf(beta * 0.8, -0.25, 0.25) * (1.0 - absf(steer_in))
+		var excess := signf(beta) * maxf(absf(beta) - 0.07, 0.0)
+		angle += clampf(excess * 1.2, -0.25, 0.25) * (1.0 - absf(steer_in))
 	steering = move_toward(steering, clampf(angle, -MAX_STEER, MAX_STEER), 8.0 * dt)
 
 

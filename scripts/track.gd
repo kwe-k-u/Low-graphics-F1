@@ -187,7 +187,7 @@ func _build_ground() -> void:
 	box.size = Vector3(3000, 1, 3000)
 	cs.shape = box
 	body.add_child(cs)
-	body.position = Vector3(100, -0.65, -100)
+	body.position = Vector3(100, -0.54, -100)   # top at -0.04: a 15 cm lip would trip sliding cars
 	add_child(body)
 
 	var mi := MeshInstance3D.new()
@@ -198,7 +198,7 @@ func _build_ground() -> void:
 	m.albedo_color = Color(0.12, 0.35, 0.12)
 	m.roughness = 1.0
 	mi.material_override = m
-	mi.position = Vector3(100, -0.15, -100)
+	mi.position = Vector3(100, -0.04, -100)
 	add_child(mi)
 
 

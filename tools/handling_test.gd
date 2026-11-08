@@ -13,6 +13,8 @@ var peak_lat := 0.0
 var steer_levels := [0.15, 0.3, 0.5, 0.8, 1.0]
 var steer_i := 0
 var results: Array[String] = []
+var ramp_speeds := [20.0, 35.0, 50.0, 65.0, 80.0, 90.0]
+var peak_steer := 0.0
 var a_meas := 0.0
 var prev_vf := 0.0
 
@@ -81,20 +83,24 @@ func _physics_process(delta: float) -> void:
 				results.append("BRAKE  250->0 km/h in %.2fs over %.0fm (avg %.2f g)  slip %.2f" % [t, d, 70.0 / t / 9.81, car.slip])
 				phase = 2
 				steer_i = 0
-				_place(Vector3(-700, 0.7, 700), Vector3(0, 0, -1), 50.0)
-		2:  # slow steering ramp at ~50 m/s: is the limit progressive or a cliff?
+				_place(Vector3(-700, 0.7, 700), Vector3(0, 0, -1), ramp_speeds[0])
+		2:  # slow steering ramp at several speeds: peak lateral g vs speed
+			var hold: float = ramp_speeds[steer_i]
 			car.steer_in = clampf(t / 6.0, 0.0, 1.0)
-			car.throttle_in = clampf((50.0 - car.forward_speed) / 3.0, 0.0, 1.0)
+			car.throttle_in = clampf((hold - car.forward_speed) / 3.0, 0.0, 1.0)
 			car.brake_in = 0.0
-			if t - log_t >= 0.5:
-				log_t = t
-				var lat_g := absf(car.angular_velocity.y * car.forward_speed) / 9.81
-				var beta := rad_to_deg(atan2(car.linear_velocity.dot(car.global_basis.x), maxf(car.forward_speed, 1.0)))
-				results.append("RAMP t=%.1f steer %.2f (%.1f deg): lat %.2f g  yaw %.2f  speed %.0f km/h  sideslip %.1f deg  slip %.2f  gear %d" % [
-					t, car.steer_in, rad_to_deg(absf(car.steering)), lat_g, car.angular_velocity.y, car.speed_kmh(), beta, car.slip, car.gear_index])
+			var lat_g := absf(car.angular_velocity.y * car.forward_speed) / 9.81
+			if lat_g > peak_lat and t > 1.0:
+				peak_lat = lat_g
+				peak_steer = car.steer_in
 			if t > 7.0:
-				phase = 3
-				_place(Vector3(-700, 0.7, 700), Vector3(0, 0, -1), 60.0)
+				results.append("PEAKLAT %.0f m/s: %.2f g at steer %.2f (end of ramp %.2f g, speed %.0f m/s)" % [hold, peak_lat, peak_steer, lat_g, car.forward_speed])
+				steer_i += 1
+				if steer_i >= ramp_speeds.size():
+					phase = 3
+					_place(Vector3(-700, 0.7, 700), Vector3(0, 0, -1), 60.0)
+				else:
+					_place(Vector3(-700, 0.7, 700), Vector3(0, 0, -1), ramp_speeds[steer_i])
 		3:  # stability: sharp flick then release at 60 m/s
 			_hold_speed(60.0)
 			car.steer_in = 1.0 if t < 0.6 else 0.0

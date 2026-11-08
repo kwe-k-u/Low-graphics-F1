@@ -21,6 +21,7 @@ var track: Track
 var weather: WeatherSystem
 var verbose := false        # print race events (used by the headless self-test)
 var player_ai := false      # let the AI drive the player's car (self-test)
+var solo := false           # test hook: only the player's car on the grid
 
 var entries: Array[RaceEntry] = []
 var order: Array[RaceEntry] = []
@@ -38,6 +39,8 @@ var _since_player_finish := 0.0
 func _ready() -> void:
 	var n := track.samples.size()
 	for s in GRID_SIZE:
+		if solo and s != PLAYER_SLOT:
+			continue
 		var e := RaceEntry.new()
 		e.is_player = s == PLAYER_SLOT
 		e.manual = e.is_player and not player_ai
@@ -48,6 +51,7 @@ func _ready() -> void:
 		var car := Car.new()
 		car.body_color = COLORS[s]
 		car.locked = true
+		car.ai_ghosting = not e.is_player
 		car.transform = Transform3D(
 			Car.facing(track.tangent_at(idx)),
 			track.samples[idx] + track.right_at(idx) * lat + Vector3(0, 0.8, 0))
@@ -71,7 +75,7 @@ func _ready() -> void:
 		ai.entry = e
 		ai.race = self
 		ai.skill = 1.0 if e.is_player else clampf(0.97 - s * 0.012 + randf_range(-0.01, 0.01), 0.8, 1.0)
-		ai.lane = randf_range(-3.0, 3.0)
+		ai.lane = randf_range(-2.5, 2.5)
 		e.ai = ai
 		add_child(ai)
 

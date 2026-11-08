@@ -4,10 +4,11 @@ extends Node
 ## toward a point ahead, and a speed profile from track curvature.
 ## Also drives ANY car (including the player's) through the pit sequence.
 
-const GRIP_FRACTION := 0.82  # share of the tyres' grip the AI plans to use at skill 1
+const GRIP_FRACTION := 0.50  # share of the tyres' grip the AI plans to use at skill 1 (real peak is ~1.0; margin for slides)
 const A_BRAKE := 14.0    # braking deceleration the AI plans for (m/s^2)
 const A_BRAKE_PIT := 8.0 # planned deceleration when slowing for the pit limiter
 const WHEELBASE := 3.0
+const DYNAMIC_STEER_GAIN := 0.00012
 const LOOKAHEAD_SAMPLES := 70
 
 var car: Car
@@ -39,15 +40,24 @@ func _steer_to(target: Vector3, look: float) -> void:
 	car.driver_assists = false     # the AI steers directly; smoothing/countersteer are for humans
 	var local := car.global_transform.affine_inverse() * target
 	var bearing := atan2(local.x, local.z)               # >0: target is to the left
+	# Steer by the direction of travel, not the nose: at 4-7 deg of body sideslip they differ noticeably.
+	if car.forward_speed > 6.0:
+		bearing -= atan2(car.linear_velocity.dot(car.global_basis.x), car.forward_speed)
 	var wheel_angle := atan(2.0 * WHEELBASE * sin(bearing) / look)
+	# Real tyres need slip angle on top of the kinematic angle: ~1.8x at 50 m/s, ~2.5x at 65 m/s (see tools/handling_test).
+	wheel_angle *= 1.0 + DYNAMIC_STEER_GAIN * car.forward_speed * car.forward_speed
 	car.steer_in = clampf(-wheel_angle / car.max_steer_angle(), -1.0, 1.0)
 
 
 func _apply_speed(target_speed: float, speed: float) -> void:
 	var err := target_speed - speed
-	car.throttle_in = clampf(err / 4.0, 0.0, 1.0)
+	var lat_load := absf(car.angular_velocity.y * speed) / 9.81
+	# Friction circle: ease the throttle while the tyres are busy cornering.
+	car.throttle_in = clampf(err / 4.0, 0.0, 1.0) * clampf(1.0 - lat_load / 5.0, 0.4, 1.0)
 	# Below 1 m/s the car would start reversing, so never brake through zero.
-	car.brake_in = clampf(-err / 6.0, 0.0, 1.0) if speed >= 1.0 else 0.0
+	var brake := clampf((-err - 0.5) / 2.5, 0.0, 1.0) if speed >= 1.0 else 0.0
+	# Friction circle: don't brake hard while the tyres are busy cornering.
+	car.brake_in = brake * clampf(1.0 - lat_load / 3.5, 0.25, 1.0)
 
 
 func _race_drive(delta: float, approaching_pit: bool) -> void:
@@ -78,12 +88,13 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 	# --- Steering.
 	var look := 8.0 + speed * 0.45
 	var ti := (idx + int(look / Track.STEP) + 1) % n
-	var lateral := 6.0 if approaching_pit else clampf(lane + _avoid, -6.5, 6.5)
+	var lateral := 6.0 if approaching_pit else clampf(lane + _avoid, -5.5, 5.5)
 	_steer_to(track.samples[ti] + track.right_at(ti) * lateral, look)
 
 	# --- Speed profile: slow enough for every corner we can still brake for.
 	# Cornering speed from the car's real grip: v^2 * kappa = mu * g * (1 + downforce / weight).
-	var mu := Car.MU0 * car.grip * skill * GRIP_FRACTION
+	var wet_margin := 1.0 - 0.3 * race.weather.wetness          # slides are harder to catch in the wet
+	var mu := Car.MU0 * car.grip * skill * GRIP_FRACTION * wet_margin
 	var aero := mu * Car.DOWNFORCE / Car.MASS
 	var target_speed := Car.TOP_SPEED
 	for j in LOOKAHEAD_SAMPLES:
@@ -100,8 +111,13 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 		var limit := Track.PIT_LIMIT * 0.97
 		target_speed = minf(target_speed, sqrt(limit * limit + 2.0 * A_BRAKE_PIT * dist))
 	_apply_speed(target_speed, speed)
-	if race.verbose and entry.is_player and Engine.get_physics_frames() % 30 == 0:
-		print("[ai] t=%.1f idx %d v %.1f tgt %.1f thr %.2f brk %.2f steer %.2f lat %.1f slip %.2f g%d" % [race.race_time, idx, speed, target_speed, car.throttle_in, car.brake_in, car.steer_in, track.lateral_distance(car.global_position, idx), car.slip, car.gear_index])
+	if race.verbose and entry.is_player and Engine.get_physics_frames() % 16 == 0:
+		print("[ai] t=%.1f idx %d v %.1f tgt %.1f thr %.2f brk %.2f steer %.2f lat(signed,+right) %.1f g%d F %.2f/%.2f R %.2f/%.2f sx2 %.2f sy2 %.2f yaw %.2f beta %.1f" % [
+			race.race_time, idx, speed, target_speed, car.throttle_in, car.brake_in, car.steer_in,
+			(car.global_position - track.samples[idx]).dot(track.right_at(idx)) + 0.0 * lateral, car.gear_index,
+			car.dbg.get("s0", 0.0), car.dbg.get("s1", 0.0), car.dbg.get("s2", 0.0), car.dbg.get("s3", 0.0),
+			car.dbg.get("sx2", 0.0), car.dbg.get("sy2", 0.0), car.angular_velocity.y,
+			rad_to_deg(atan2(car.linear_velocity.dot(car.global_basis.x), maxf(absf(car.forward_speed), 1.0)))])
 
 	_recover(delta, speed, idx)
 
