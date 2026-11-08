@@ -1,0 +1,305 @@
+class_name Track
+extends Node3D
+## Builds a closed circuit (road, kerbs, lines, collision) from a Curve3D.
+## Later: load different layouts per circuit as Resources.
+
+const WIDTH := 16.0
+const STEP := 4.0
+
+# Pit lane: runs parallel to the start/finish straight on the right-hand side.
+const PIT_ENTRY_BACK := 26     # entry is this many samples before the line
+const PIT_LEN := 52            # samples from entry to exit
+const PIT_BOX_FIRST := 10
+const PIT_BOX_GAP := 4         # 16 m between boxes
+const PIT_LIMIT := 22.0        # m/s (~80 km/h)
+const PIT_LATERAL := 13.5      # fast lane
+const PIT_BOX_LATERAL := 17.5  # working bay
+
+# x,z control points of "Academy Ring" (start/finish at the first point, heading -Z).
+const LAYOUT: Array[Vector2] = [
+	Vector2(0, 0), Vector2(0, -120), Vector2(10, -220), Vector2(80, -290),
+	Vector2(170, -300), Vector2(240, -250), Vector2(250, -170), Vector2(200, -120),
+	Vector2(130, -100), Vector2(120, -40), Vector2(170, 10), Vector2(160, 80),
+	Vector2(90, 110), Vector2(30, 80),
+]
+
+var curve := Curve3D.new()
+var samples: PackedVector3Array
+var curvature: PackedFloat32Array  # per sample, rad/m
+var road_material: StandardMaterial3D
+
+
+func _ready() -> void:
+	_build_curve()
+	_compute_curvature()
+	_build_meshes()
+	_build_pit_lane()
+	_build_ground()
+
+
+func _build_curve() -> void:
+	var pts: Array[Vector3] = []
+	for p in LAYOUT:
+		pts.append(Vector3(p.x, 0, p.y))
+	var n := pts.size()
+	for i in n + 1:
+		var idx := i % n
+		var t := (pts[(idx + 1) % n] - pts[(idx - 1 + n) % n]) * 0.2
+		curve.add_point(pts[idx], -t, t)
+	curve.bake_interval = STEP
+	samples = curve.get_baked_points()
+	samples.remove_at(samples.size() - 1)  # last point duplicates the first
+
+
+func right_at(i: int) -> Vector3:
+	var n := samples.size()
+	var tangent := (samples[(i + 1) % n] - samples[(i - 1 + n) % n]).normalized()
+	return tangent.cross(Vector3.UP).normalized()
+
+
+func tangent_at(i: int) -> Vector3:
+	var n := samples.size()
+	return (samples[(i + 1) % n] - samples[(i - 1 + n) % n]).normalized()
+
+
+func nearest_index(pos: Vector3) -> int:
+	var best := 0
+	var best_d := INF
+	for i in samples.size():
+		var d := samples[i].distance_squared_to(pos)
+		if d < best_d:
+			best_d = d
+			best = i
+	return best
+
+
+## Cheap progress tracking: search only +-radius samples around a known index.
+func nearest_index_near(pos: Vector3, hint: int, radius := 12) -> int:
+	var n := samples.size()
+	var best := hint
+	var best_d := INF
+	for o in range(-radius, radius + 1):
+		var i := (hint + o + n) % n
+		var d := samples[i].distance_squared_to(pos)
+		if d < best_d:
+			best_d = d
+			best = i
+	return best
+
+
+func lateral_distance(pos: Vector3, idx: int) -> float:
+	var p := samples[idx]
+	return Vector2(pos.x - p.x, pos.z - p.z).length()
+
+
+func _compute_curvature() -> void:
+	var n := samples.size()
+	curvature.resize(n)
+	for i in n:
+		var a := tangent_at((i - 1 + n) % n)
+		var b := tangent_at((i + 1) % n)
+		curvature[i] = a.angle_to(b) / (2.0 * STEP)  # rad per metre
+
+
+func distance_from_centre(pos: Vector3) -> float:
+	var p := samples[nearest_index(pos)]
+	return Vector2(pos.x - p.x, pos.z - p.z).length()
+
+
+func is_on_track(pos: Vector3) -> bool:
+	return distance_from_centre(pos) < WIDTH * 0.5 + 0.5
+
+
+func set_wetness(w: float) -> void:
+	road_material.roughness = lerpf(0.9, 0.25, w)
+
+
+func _strip(st: SurfaceTool, a: float, b: float, y: float, c1: Color, c2: Color, step := 1) -> void:
+	var n := samples.size()
+	for i in n:
+		var j := (i + 1) % n
+		var col := c1 if (i / step) % 2 == 0 else c2
+		var a0 := samples[i] + right_at(i) * a + Vector3(0, y, 0)
+		var b0 := samples[i] + right_at(i) * b + Vector3(0, y, 0)
+		var a1 := samples[j] + right_at(j) * a + Vector3(0, y, 0)
+		var b1 := samples[j] + right_at(j) * b + Vector3(0, y, 0)
+		for v in [a0, a1, b1, a0, b1, b0]:
+			st.set_normal(Vector3.UP)
+			st.set_color(col)
+			st.add_vertex(v)
+
+
+func _build_meshes() -> void:
+	var h := WIDTH * 0.5
+	var asphalt := Color(0.18, 0.18, 0.2)
+	var white := Color.WHITE
+	var red := Color(0.8, 0.05, 0.05)
+
+	road_material = StandardMaterial3D.new()
+	road_material.vertex_color_use_as_albedo = true
+	road_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	road_material.roughness = 0.9
+
+	# Road surface (also used for collision).
+	var road := SurfaceTool.new()
+	road.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_strip(road, -h, h, 0.0, asphalt, asphalt)
+	var road_mesh := road.commit()
+
+	# Details: edge lines and kerbs.
+	var det := SurfaceTool.new()
+	det.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_strip(det, -h + 0.3, -h + 0.6, 0.05, white, white)
+	_strip(det, h - 0.6, h - 0.3, 0.05, white, white)
+	_strip(det, -h - 1.2, -h, 0.05, red, white, 2)
+	_strip(det, h, h + 1.2, 0.05, red, white, 2)
+	var det_mesh := det.commit()
+
+	for m in [road_mesh, det_mesh]:
+		var mi := MeshInstance3D.new()
+		mi.mesh = m
+		mi.material_override = road_material
+		add_child(mi)
+
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	cs.shape = road_mesh.create_trimesh_shape()
+	body.add_child(cs)
+	add_child(body)
+
+	# Start/finish line.
+	var sf := MeshInstance3D.new()
+	var q := BoxMesh.new()
+	q.size = Vector3(WIDTH, 0.02, 1.5)
+	sf.mesh = q
+	var sm := StandardMaterial3D.new()
+	sm.albedo_color = Color.WHITE
+	sf.material_override = sm
+	sf.position = samples[0] + Vector3(0, 0.06, 0)
+	sf.look_at_from_position(sf.position, sf.position + tangent_at(0), Vector3.UP)
+	add_child(sf)
+
+
+func _build_ground() -> void:
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(3000, 1, 3000)
+	cs.shape = box
+	body.add_child(cs)
+	body.position = Vector3(100, -0.65, -100)
+	add_child(body)
+
+	var mi := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(3000, 3000)
+	mi.mesh = plane
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.12, 0.35, 0.12)
+	m.roughness = 1.0
+	mi.material_override = m
+	mi.position = Vector3(100, -0.15, -100)
+	add_child(mi)
+
+
+# ---------------------------------------------------------------- pit lane
+
+func pit_entry_index() -> int:
+	return (samples.size() - PIT_ENTRY_BACK) % samples.size()
+
+
+func pit_box_path_index(box: int) -> int:
+	return PIT_BOX_FIRST + box * PIT_BOX_GAP
+
+
+## 0 on the track edge, 1 on the pit lane proper (smooth ramps at both ends).
+func _pit_ramp(i: int) -> float:
+	var r_in := smoothstep(0.0, 5.0, float(i))
+	var r_out := 1.0 - smoothstep(float(PIT_LEN - 7), float(PIT_LEN - 1), float(i))
+	return r_in * r_out
+
+
+## Lateral offset (from the track centre line) of the driving path at pit index i for a given box.
+func pit_lateral(i: int, box: int) -> float:
+	var bi := pit_box_path_index(box)
+	var lat := PIT_LATERAL
+	if i >= bi - 3 and i <= bi:
+		lat = lerpf(PIT_LATERAL, PIT_BOX_LATERAL, smoothstep(float(bi - 3), float(bi), float(i)))
+	elif i > bi and i <= bi + 3:
+		lat = lerpf(PIT_BOX_LATERAL, PIT_LATERAL, smoothstep(float(bi), float(bi + 3), float(i)))
+	if i < 6:
+		lat = lerpf(7.0, lat, smoothstep(0.0, 5.0, float(i)))
+	elif i > PIT_LEN - 7:
+		lat = lerpf(lat, 7.0, smoothstep(float(PIT_LEN - 7), float(PIT_LEN - 1), float(i)))
+	return lat
+
+
+## The driving line through the pit lane for one box, ordered entry -> exit.
+func pit_path(box: int) -> PackedVector3Array:
+	var n := samples.size()
+	var e0 := pit_entry_index()
+	var pts := PackedVector3Array()
+	for i in PIT_LEN:
+		var k := (e0 + i) % n
+		pts.append(samples[k] + right_at(k) * pit_lateral(i, box) + Vector3(0, 0.03, 0))
+	return pts
+
+
+func _build_pit_lane() -> void:
+	var n := samples.size()
+	var e0 := pit_entry_index()
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var col := Color(0.3, 0.3, 0.33)
+	for i in PIT_LEN - 1:
+		var ka := (e0 + i) % n
+		var kb := (e0 + i + 1) % n
+		var ra := _pit_ramp(i)
+		var rb := _pit_ramp(i + 1)
+		var a0 := samples[ka] + right_at(ka) * lerpf(6.0, 11.0, ra) + Vector3(0, 0.03, 0)
+		var b0 := samples[ka] + right_at(ka) * lerpf(9.0, 20.0, ra) + Vector3(0, 0.03, 0)
+		var a1 := samples[kb] + right_at(kb) * lerpf(6.0, 11.0, rb) + Vector3(0, 0.03, 0)
+		var b1 := samples[kb] + right_at(kb) * lerpf(9.0, 20.0, rb) + Vector3(0, 0.03, 0)
+		for v in [a0, a1, b1, a0, b1, b0]:
+			st.set_normal(Vector3.UP)
+			st.set_color(col)
+			st.add_vertex(v)
+	var mesh := st.commit()
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = road_material
+	add_child(mi)
+
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	cs.shape = mesh.create_trimesh_shape()
+	body.add_child(cs)
+	add_child(body)
+
+
+## Coloured service pad and garage for one team's box.
+func add_pit_box(box: int, color: Color) -> void:
+	var n := samples.size()
+	var k := (pit_entry_index() + pit_box_path_index(box)) % n
+	var tangent := tangent_at(k)
+	var pad := MeshInstance3D.new()
+	var pm := BoxMesh.new()
+	pm.size = Vector3(5.0, 0.02, 3.0)
+	pad.mesh = pm
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	pad.material_override = mat
+	var p := samples[k] + right_at(k) * PIT_BOX_LATERAL + Vector3(0, 0.06, 0)
+	add_child(pad)
+	pad.look_at_from_position(p, p + tangent, Vector3.UP)
+
+	var garage := MeshInstance3D.new()
+	var gm := BoxMesh.new()
+	gm.size = Vector3(7.0, 4.5, 14.0)
+	garage.mesh = gm
+	var gmat := StandardMaterial3D.new()
+	gmat.albedo_color = color.darkened(0.45)
+	garage.material_override = gmat
+	var gp := samples[k] + right_at(k) * 26.0 + Vector3(0, 2.25, 0)
+	add_child(garage)
+	garage.look_at_from_position(gp, gp + tangent, Vector3.UP)

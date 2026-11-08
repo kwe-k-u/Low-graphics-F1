@@ -1,0 +1,57 @@
+class_name RaceEntry
+extends RefCounted
+## One competitor's race state (player or AI).
+
+enum Pit { NONE, APPROACH, IN_LANE, SERVICE, EXITING }
+
+var name := ""
+var car: Car
+var ai: AiDriver            # drives AI cars, and any car while it is in the pit sequence
+var is_player := false
+var manual := false         # a human steers this car outside the pit sequence
+var box := 0                # pit box / grid slot
+
+var total := 0              # progress in track samples; negative on the grid
+var last_idx := 0           # nearest track sample (windowed search)
+var lap_count := -1         # start/finish crossings; -1 = still on the grid
+var lap_start := 0.0
+var last_lap := -1.0
+var best_lap := -1.0
+var finished := false
+var finish_time := 0.0
+var penalty := 0.0          # seconds added to the finish time
+var position := 0
+
+# Tyres and pit stops
+var tyres: TyreState
+var compounds_used: Array[int] = []
+var pit_state: int = Pit.NONE
+var pit_request := false
+var next_compound: int = TyreState.Compound.HARD
+var pit_stops := 0
+var pit_path: PackedVector3Array
+var pit_idx := 0
+var pit_timer := 0.0
+var pit_clock := 0.0
+var ai_pit_wear := 0.6      # AI: pits for mandatory change once wear passes this
+var ai_wet_threshold := 0.5 # AI: switches to wets once wetness passes this
+var ai_reaction := 5.0      # AI: seconds it takes to call a tyre change after the weather turns
+var react_t := 0.0
+
+# Diagnostics
+var offtrack_time := 0.0
+var resets := 0
+
+
+func in_pit_sequence() -> bool:
+	return pit_state != Pit.NONE
+
+
+## Dry races need two different dry compounds; using wets also satisfies the rule.
+func mandatory_done() -> bool:
+	var dry := {}
+	for c in compounds_used:
+		if c == TyreState.Compound.WET:
+			return true
+		dry[c] = true
+	return dry.size() >= 2

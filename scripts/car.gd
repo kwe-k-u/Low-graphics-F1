@@ -1,0 +1,422 @@
+﻿class_name Car
+extends RigidBody3D
+## Open-wheel race car on a custom raycast-suspension + slip-based tyre model.
+##
+## Replaces Godot's VehicleBody3D, following the approach of open-source Godot vehicle
+## projects (DAShoe1/Godot-Easy-Vehicle-Physics, kakoiihito/Shift, Dechode/Godot-AdvancedVehicle):
+##  * per-wheel ray, spring + bump/rebound damper + anti-roll bar, force applied at the contact point
+##  * tyre force from slip angle and slip ratio (Pacejka-style curve), combined with a friction circle
+##  * wheels have their own spin; engine -> gearbox -> locking diff drives the rear axle
+##  * assists: traction control, ABS, speed-sensitive steering, steering smoothing, countersteer
+## Anything (player, AI, replay) drives it by writing throttle_in / brake_in / steer_in.
+
+# ---- driver inputs
+var throttle_in := 0.0   # 0..1
+var brake_in := 0.0      # 0..1
+var steer_in := 0.0      # -1 left .. +1 right
+var driver_assists := true     # human-style steering smoothing + countersteer (AI turns this off)
+var traction_control := true
+var abs_enabled := true
+
+var grip := 1.0          # tyre/surface multiplier, set by the race controller
+var locked := false      # grid / pit service: brakes held, inputs ignored
+var body_color := Color(0.85, 0.05, 0.05)
+
+# ---- read-only state
+var forward_speed := 0.0  # m/s along the car's nose (+Z is forward)
+var rpm := 4500.0
+var gear_index := 1       # 1..8
+var steering := 0.0       # front wheel angle, rad (+ = left)
+var slip := 0.0           # worst tyre slip, 1.0 = at the limit of grip
+var helmet: MeshInstance3D
+var dbg := {}             # last-frame internals for the test rig
+
+# ---- chassis
+const MASS := 800.0
+const WHEEL_RADIUS := 0.35
+const WHEEL_INERTIA := 1.8
+const TOP_SPEED := 95.0   # m/s; the AI's planning cap (drag decides the real limit)
+const MAX_STEER := 0.5
+
+# ---- suspension (rest compression ~16 mm per corner, ~4 Hz ride frequency)
+const SPRING_FREE := 0.28
+const MAX_COMPRESSION := 0.12
+const SPRING_K := 120000.0
+const BUMPSTOP_K := 600000.0
+const DAMP_BUMP := 4000.0
+const DAMP_REBOUND := 6000.0
+const ARB_FRONT := 30000.0
+const ARB_REAR := 20000.0
+
+# ---- tyres
+const MU0 := 2.1
+const FZ_NOM := 2000.0
+const ALPHA_PEAK := 0.10   # rad of slip angle at peak grip (~6 deg)
+const KAPPA_PEAK := 0.12   # slip ratio at peak grip
+const TIRE_C := 1.5
+const TIRE_B := 1.7320508  # tan(pi / (2 * TIRE_C)): puts the curve's peak at slip = 1
+const ROLLING_RESISTANCE := 0.012
+
+# ---- aero
+const DOWNFORCE := 1.6     # N per (m/s)^2, split 42/58 front/rear
+const DRAG := 0.38
+
+# ---- drivetrain
+const ENGINE_TORQUE := 380.0
+const ENGINE_BRAKE := 70.0
+const IDLE_RPM := 4500.0
+const MAX_RPM := 15000.0
+const UPSHIFT_RPM := 14000.0
+const DOWNSHIFT_RPM := 6500.0
+const DRIVE_EFF := 0.92
+const REVERSE_RATIO := 10.0
+const GEAR_RATIOS: Array[float] = [15.5, 11.6, 9.2, 7.5, 6.3, 5.5, 4.9, 4.4]
+const LSD_K := 25.0
+const LSD_MAX := 800.0
+const BRAKE_FRONT := 3600.0
+const BRAKE_REAR := 2400.0
+
+# Wheel order: 0/1 front (right/left), 2/3 rear. Nose is +Z, +X is the car's left.
+const WHEEL_POS: Array[Vector3] = [
+	Vector3(-0.95, 0, 1.6), Vector3(0.95, 0, 1.6),
+	Vector3(-0.95, 0, -1.4), Vector3(0.95, 0, -1.4),
+]
+
+var _omega: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _kappa: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _raw: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _prev_raw: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _fz: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _grounded: Array[bool] = [false, false, false, false]
+var _hit_pos: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+var _hit_n: Array[Vector3] = [Vector3.UP, Vector3.UP, Vector3.UP, Vector3.UP]
+var _spin: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _wheel_vis: Array[Node3D] = []
+var _steer_f := 0.0
+var _shift_cd := 0.0
+var _cut_t := 0.0
+var _reverse := false
+var _tc := 1.0
+
+
+func _ready() -> void:
+	mass = MASS
+	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
+	center_of_mass = Vector3(0, -0.3, -0.05)
+	inertia = Vector3(1100, 1100, 450)   # pitch, yaw, roll
+	can_sleep = false
+	collision_layer = 2          # cars; the track and ground are layer 1
+	collision_mask = 3
+	# Godot's default 0.1/s damping (combined with the project default) would eat ~6 m/s^2 at 60 m/s.
+	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	linear_damp = 0.0
+	angular_damp = 0.05
+	var pm := PhysicsMaterial.new()
+	pm.friction = 0.3
+	pm.bounce = 0.0
+	physics_material_override = pm
+
+	var col := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(1.9, 0.45, 4.6)
+	col.shape = box
+	col.position = Vector3(0, -0.2, 0)
+	add_child(col)
+	_build_visuals()
+
+
+## Basis whose +Z (the car's nose) points along `dir`.
+static func facing(dir: Vector3) -> Basis:
+	return Basis.looking_at(-dir, Vector3.UP)
+
+
+## Zero all motion (used when the car is teleported back onto the track).
+func reset_dynamics() -> void:
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	for i in 4:
+		_omega[i] = 0.0
+		_kappa[i] = 0.0
+		_prev_raw[i] = _raw[i]
+	gear_index = 1
+	_steer_f = 0.0
+	steering = 0.0
+	_reverse = false
+
+
+## Speed-sensitive steering lock: wide at low speed, a few degrees at 300 km/h.
+func max_steer_angle() -> float:
+	return clampf(MAX_STEER / (1.0 + linear_velocity.length() * 0.035), 0.1, MAX_STEER)
+
+
+func gear_text() -> String:
+	return "R" if _reverse else str(gear_index)
+
+
+func speed_kmh() -> float:
+	return absf(forward_speed) * 3.6
+
+
+# ------------------------------------------------------------------ visuals
+
+func _build_visuals() -> void:
+	var red := _mat(body_color, 0.3)
+	var dark := _mat(Color(0.08, 0.08, 0.08))
+	_box(Vector3(0.9, 0.35, 3.0), Vector3(0, 0.10, -0.2), red)         # tub
+	_box(Vector3(0.45, 0.22, 1.6), Vector3(0, 0.05, 2.0), red)         # nose
+	_box(Vector3(2.0, 0.05, 0.4), Vector3(0, -0.10, 2.7), dark)        # front wing
+	_box(Vector3(1.6, 0.06, 0.45), Vector3(0, 0.75, -2.1), dark)       # rear wing
+	_box(Vector3(0.06, 0.45, 0.45), Vector3(-0.8, 0.55, -2.1), dark)
+	_box(Vector3(0.06, 0.45, 0.45), Vector3(0.8, 0.55, -2.1), dark)
+	_box(Vector3(1.0, 0.28, 0.9), Vector3(0, 0.40, -0.9), red)         # engine cover
+	helmet = MeshInstance3D.new()
+	var s := SphereMesh.new()
+	s.radius = 0.16
+	s.height = 0.32
+	helmet.mesh = s
+	helmet.material_override = _mat(body_color.lightened(0.6))
+	helmet.position = Vector3(0, 0.50, 0.0)
+	add_child(helmet)
+
+	var tyre_mat := _mat(Color(0.05, 0.05, 0.05))
+	var mark_mat := _mat(Color(0.8, 0.8, 0.8))
+	for i in 4:
+		var w := Node3D.new()
+		add_child(w)
+		var tyre := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = WHEEL_RADIUS
+		cyl.bottom_radius = WHEEL_RADIUS
+		cyl.height = 0.36 if i < 2 else 0.42
+		tyre.mesh = cyl
+		tyre.rotation.z = PI / 2.0
+		tyre.material_override = tyre_mat
+		w.add_child(tyre)
+		for side in [-1.0, 1.0]:                    # white bars so wheel spin is visible
+			var bar := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(0.02, 0.06, 0.5)
+			bar.mesh = bm
+			bar.position = Vector3(side * (0.18 if i < 2 else 0.21), 0, 0)
+			bar.material_override = mark_mat
+			w.add_child(bar)
+		_wheel_vis.append(w)
+
+
+func _box(size: Vector3, pos: Vector3, mat: Material) -> void:
+	var m := MeshInstance3D.new()
+	var b := BoxMesh.new()
+	b.size = size
+	m.mesh = b
+	m.position = pos
+	m.material_override = mat
+	add_child(m)
+
+
+func _mat(c: Color, rough := 0.7) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.roughness = rough
+	return m
+
+
+# ------------------------------------------------------------------ physics
+
+func _physics_process(delta: float) -> void:
+	var dt := delta
+	var bas := global_basis
+	forward_speed = bas.z.dot(linear_velocity)
+	_update_steering(dt)
+
+	# 1. Suspension rays.
+	var space := get_world_3d().direct_space_state
+	var down := -bas.y
+	for i in 4:
+		var mount: Vector3 = global_transform * WHEEL_POS[i]
+		var q := PhysicsRayQueryParameters3D.create(mount, mount + down * (SPRING_FREE + WHEEL_RADIUS), 1, [get_rid()])
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
+			_grounded[i] = false
+			_raw[i] = 0.0
+		else:
+			_grounded[i] = true
+			_hit_pos[i] = hit["position"]
+			_hit_n[i] = hit["normal"]
+			_raw[i] = SPRING_FREE + WHEEL_RADIUS - mount.distance_to(hit["position"])
+
+	# 2. Spring + damper + anti-roll -> vertical load on each tyre.
+	for i in 4:
+		if not _grounded[i]:
+			_fz[i] = 0.0
+			continue
+		var c := minf(_raw[i], MAX_COMPRESSION)
+		var vc := (_raw[i] - _prev_raw[i]) / dt
+		var f := SPRING_K * c
+		if _raw[i] > MAX_COMPRESSION:
+			f += BUMPSTOP_K * (_raw[i] - MAX_COMPRESSION)
+		f += (DAMP_BUMP if vc > 0.0 else DAMP_REBOUND) * vc
+		f += (ARB_FRONT if i < 2 else ARB_REAR) * (_raw[i] - _raw[i ^ 1])
+		_fz[i] = maxf(f, 0.0)
+
+	# 3. Aero.
+	var v := linear_velocity
+	var sp := v.length()
+	var df := DOWNFORCE * sp * sp
+	apply_force(-bas.y * df * 0.42, bas * Vector3(0, -0.2, 1.6))
+	apply_force(-bas.y * df * 0.58, bas * Vector3(0, -0.2, -1.4))
+	apply_central_force(-v * sp * DRAG)
+
+	# 4. Drivetrain and per-wheel tyre forces.
+	var drive := _drivetrain(dt)
+	dbg["drive"] = drive
+	var com_w: Vector3 = global_transform * center_of_mass
+	var wheel_m := MASS * 0.25
+	var worst := 0.0
+	var brake_cmd := 1.0 if locked else (0.0 if _reverse else brake_in)
+	for i in 4:
+		var front := i < 2
+		var t_drive := 0.0 if front else drive[i - 2]
+		var w_free: float = _omega[i] + dt * t_drive / WHEEL_INERTIA
+
+		var tb := brake_cmd * (BRAKE_FRONT if front else BRAKE_REAR)
+		if abs_enabled and not locked:
+			tb *= clampf((_kappa[i] + 0.22) / 0.10, 0.0, 1.0)
+		var dw := dt * tb / WHEEL_INERTIA
+		w_free = 0.0 if absf(w_free) <= dw else w_free - signf(w_free) * dw
+
+		if not _grounded[i]:
+			_omega[i] = w_free
+			_kappa[i] = 0.0
+			continue
+
+		var n: Vector3 = _hit_n[i]
+		var contact: Vector3 = _hit_pos[i]
+		var rel := contact - com_w
+		var vel := v + angular_velocity.cross(rel)
+		var fwd := (bas.z - n * bas.z.dot(n)).normalized()
+		if front:
+			fwd = fwd.rotated(n, steering)
+		var left := n.cross(fwd)
+		var vl := vel.dot(fwd)
+		var vs := vel.dot(left)
+
+		# Slip (the +1 acts like a relaxation length and keeps low speeds well behaved).
+		var kappa := (w_free * WHEEL_RADIUS - vl) / (absf(vl) + 1.0)
+		var alpha := atan2(vs, absf(vl) + 1.0)
+		var sx := kappa / KAPPA_PEAK
+		var sy := alpha / ALPHA_PEAK
+		var s := sqrt(sx * sx + sy * sy)
+		var fx := 0.0
+		var fy := 0.0
+		if s > 0.00001:
+			var fz := _fz[i]
+			var mu := MU0 * grip * clampf(1.0 - 0.08 * (fz / FZ_NOM - 1.0), 0.75, 1.15)
+			var fmag := mu * fz * sin(TIRE_C * atan(TIRE_B * s))
+			fx = fmag * sx / s       # friction circle: the combined force is split by slip direction
+			fy = -fmag * sy / s
+		worst = maxf(worst, s)
+
+		# Stability clamps (an explicit solver can't apply more than "stop this corner this step").
+		var fy_max := 0.5 * wheel_m * absf(vs) / dt
+		fy = clampf(fy, -fy_max, fy_max)
+		var f_stick := WHEEL_INERTIA * (w_free - vl / WHEEL_RADIUS) / (dt * WHEEL_RADIUS)
+		if absf(fx) > absf(f_stick):
+			fx = f_stick
+		if fx * vl < 0.0:
+			var fx_max := 0.5 * wheel_m * absf(vl) / dt
+			fx = clampf(fx, -fx_max, fx_max)
+
+		_omega[i] = w_free - dt * WHEEL_RADIUS * fx / WHEEL_INERTIA
+		dbg["fx%d" % i] = fx
+		dbg["fz%d" % i] = _fz[i]
+		dbg["fy%d" % i] = fy
+		_kappa[i] = kappa
+
+		var f_roll := -ROLLING_RESISTANCE * _fz[i] * tanh(vl)
+		var force := n * _fz[i] + fwd * (fx + f_roll) + left * fy
+		apply_force(force, contact - global_position)
+
+	slip = worst
+	for i in 4:
+		_prev_raw[i] = _raw[i]
+	_update_wheel_visuals(dt)
+
+
+func _update_steering(dt: float) -> void:
+	var v := linear_velocity.length()
+	var target := steer_in
+	if driver_assists:
+		var shaped := signf(steer_in) * pow(absf(steer_in), 1.3)
+		var rate := (5.0 if absf(shaped) > absf(_steer_f) else 8.0) / (1.0 + v * 0.02)
+		_steer_f = move_toward(_steer_f, shaped, rate * dt)
+		target = _steer_f
+	else:
+		_steer_f = steer_in
+	var angle := -target * max_steer_angle()
+	if driver_assists and forward_speed > 8.0:
+		# Countersteer assist: steer toward the direction of travel when the rear steps out.
+		var beta := atan2(linear_velocity.dot(global_basis.x), forward_speed)
+		angle += clampf(beta * 0.8, -0.25, 0.25) * (1.0 - absf(steer_in))
+	steering = move_toward(steering, clampf(angle, -MAX_STEER, MAX_STEER), 8.0 * dt)
+
+
+## Returns the torque for the left/right rear wheel.
+func _drivetrain(dt: float) -> Vector2:
+	_shift_cd = maxf(_shift_cd - dt, 0.0)
+	_cut_t = maxf(_cut_t - dt, 0.0)
+
+	if not locked:
+		if _reverse:
+			if throttle_in > 0.1:
+				_reverse = false
+		elif brake_in > 0.1 and forward_speed < 0.8 and throttle_in < 0.05:
+			_reverse = true
+
+	var w_rear := (_omega[2] + _omega[3]) * 0.5
+	var ratio: float = REVERSE_RATIO if _reverse else GEAR_RATIOS[gear_index - 1]
+	var rpm_wheel := absf(w_rear) * ratio * 9.5493
+	rpm = clampf(maxf(rpm_wheel, IDLE_RPM), IDLE_RPM, MAX_RPM)
+
+	if not _reverse and not locked and _shift_cd <= 0.0:
+		if rpm_wheel > UPSHIFT_RPM and gear_index < GEAR_RATIOS.size():
+			gear_index += 1
+			_shift_cd = 0.25
+			_cut_t = 0.10
+		elif rpm_wheel < DOWNSHIFT_RPM and gear_index > 1:
+			gear_index -= 1
+			_shift_cd = 0.25
+			_cut_t = 0.05
+		ratio = GEAR_RATIOS[gear_index - 1]
+
+	var pedal := 0.0
+	if not locked:
+		pedal = brake_in if _reverse else throttle_in
+	var tc := 1.0
+	if traction_control:
+		var k := (_kappa[2] + _kappa[3]) * 0.5
+		var want := clampf(1.0 - (k - 0.14) / 0.14, 0.2, 1.0)
+		_tc = want if want < _tc else move_toward(_tc, want, dt * 5.0)
+		tc = _tc
+
+	var x := (rpm - IDLE_RPM) / (MAX_RPM - IDLE_RPM)
+	var curve := lerpf(0.72, 1.0, smoothstep(0.0, 0.5, x)) if x < 0.5 else lerpf(1.0, 0.82, (x - 0.5) / 0.5)
+	var t_eng := 0.0
+	if _cut_t <= 0.0 and rpm < MAX_RPM - 50.0:
+		t_eng = ENGINE_TORQUE * curve * pedal * tc
+	var eng_brake := 0.0
+	if not _reverse:
+		eng_brake = (1.0 - pedal) * ENGINE_BRAKE * (rpm / MAX_RPM) * clampf(w_rear / 8.0, -1.0, 1.0)
+	var t_wheels := (t_eng - eng_brake) * ratio * DRIVE_EFF * (-0.5 if _reverse else 1.0)
+
+	var bias := clampf(LSD_K * (_omega[2] - _omega[3]), -LSD_MAX, LSD_MAX)
+	return Vector2(t_wheels * 0.5 - bias, t_wheels * 0.5 + bias)
+
+
+func _update_wheel_visuals(dt: float) -> void:
+	for i in 4:
+		_spin[i] = fmod(_spin[i] + _omega[i] * dt, TAU)
+		var c := minf(_raw[i], MAX_COMPRESSION)
+		var pos := WHEEL_POS[i] + Vector3(0, -(SPRING_FREE - c), 0)
+		var b := Basis(Vector3.UP, steering if i < 2 else 0.0) * Basis(Vector3.RIGHT, _spin[i])
+		_wheel_vis[i].transform = Transform3D(b, pos)
