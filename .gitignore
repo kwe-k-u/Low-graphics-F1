@@ -1,9 +1,11 @@
 # Godot 4
 .godot/
 *.translation
-export_presets.cfg
 export_credentials.cfg
 *.tmp
 
 # Generated screenshots (regenerate with: godot --path . -- --selftest --shots=screenshots/<name>)
 screenshots/
+
+# Built game (rebuild with the commands in DESIGN.md)
+dist/

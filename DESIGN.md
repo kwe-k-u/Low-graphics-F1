@@ -67,3 +67,11 @@ Add `--fixed-fps 120` to run headless races faster than real time. `tools/track_
 ## Contract negotiation (milestone 5 sketch)
 Offers arrive from teams based on reputation, recent results and market. Negotiate: salary, length, role
 (No.1/No.2), performance clauses, release clause. Team morale and the budget cap constrain what AI teams offer.
+
+## Building the exe (no export templates needed)
+```
+godot --headless --path . --export-pack "Windows Desktop" dist/ApexAcademy/ApexAcademy.pck
+copy <godot install>\Godot_v4.7.2-stable_win64.exe dist\ApexAcademy\ApexAcademy.exe
+```
+Godot runs the `.pck` that sits next to an exe of the same name. For a smaller, release-only exe install the official export
+templates (Editor > Manage Export Templates) and use the "Windows Desktop" preset in `export_presets.cfg`.
