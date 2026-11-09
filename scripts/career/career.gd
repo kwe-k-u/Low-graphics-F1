@@ -1,29 +1,44 @@
 class_name Career
 extends RefCounted
-## Career mode state and rules: F3 -> F2 -> F1 across seasons, results and championship points, money,
-## reputation and rating, contract offers and negotiation. Pure data + logic (no nodes), so it can be
-## simulated headless (tools/career_sim.gd) and saved as JSON.
+## Career mode state and rules: F3 -> F2 -> F1 across seasons, results and championship points, money (yours) and
+## team credits (the team's, spent on car upgrades), reputation and rating, staff, contract offers and negotiation.
+## Pure data + logic (no nodes), so it can be simulated headless (tools/career_sim.gd) and saved as JSON.
+##
+## A season is a list of WEEKS: for every round there is a Development week (spend credits on the car, train, hire staff),
+## a Practice week (a free practice session with your engineer) and the Race week (strategy meeting, then the race).
 
 const SAVE_PATH := "user://career.json"
-const WET_TYPES := [0, 1, 2, 3]   # WeatherSystem.Type: CLEAR, OVERCAST, RAIN, STORM
+const STEPS: Array[String] = ["Development", "Practice", "Race"]
+const UPGRADES := {"engine": "Engine (power)", "aero": "Aerodynamics (downforce)", "chassis": "Chassis and tyres (grip)"}
+const MAX_UPGRADE := 8
 
 var driver_name := "Rookie"
 var rating := 60.0               # driving skill, 0..100
-var reputation := 18.0           # 0..100: opens doors
-var money := 8000
+var reputation := 18.0           # 0..100: opens doors, and gives you a say in team decisions
+var money := 8000                # your personal money: pays the staff you hire
+var credits := 0                 # team credits: earned from results and from following the principal; spent on the car
 var season := 1
 var series_idx := 0
 var round_idx := 0               # index of the NEXT race in this season
+var week_step := 0               # 0 Development, 1 Practice, 2 Race
 var contract := {}               # {team, years_left, salary, role}
-var field: Array[Dictionary] = []     # this season's eight teams: {team, color, car, qn, driver, skill, is_player}
+var field: Array[Dictionary] = []     # this season's cars: {team, color, car, qn, driver, skill, is_player, seat}
 var points := {}                 # driver name -> championship points
 var results: Array[Dictionary] = []   # the player's results this season
 var history: Array[Dictionary] = []
+var race_log: Array[Dictionary] = []  # every race you've driven
 var news: Array[String] = []
 var phase := "hub"               # "hub" | "season_end" | "offers"
 var offers: Array[Dictionary] = []
 var failed_talks := {}           # team -> failed negotiation rounds
 var trained_round := -1
+var staff := {}                  # role -> {name, exp, judg, salary}
+var upgrades := {"engine": 0, "aero": 0, "chassis": 0}
+var form := 0.0                  # recent results vs expectation, -0.08 .. +0.08 (feeds expected performance)
+var licence := 12                # licence points; lose them all and you miss a race
+var practice_bonus := 0.0        # grip bonus for the next race from a good practice session
+var practiced_round := -1
+var strategy := {}               # agreed race strategy {start, pit_lap, accepted}
 
 
 # ------------------------------------------------------------------ creation
@@ -33,8 +48,8 @@ static func starting_offers() -> Array[Dictionary]:
 	var s := SeriesData.series(0)
 	for i in [4, 5, 6]:                                   # three mid/low F3 teams want a rookie
 		var t: Array = SeriesData.TEAMS[0][i]
-		var qn := clampf((1.04 - i * 0.025 - 0.865) / 0.175, 0.0, 1.0)
-		out.append({"team": t[0], "color": t[1], "series_idx": 0, "qn": qn, "car": 1.04 - i * 0.025,
+		var qn := SeriesData.team_qn(0, i)
+		out.append({"team": t[0], "color": t[1], "series_idx": 0, "qn": qn, "car": SeriesData.team_car(0, i),
 			"salary": int(s["salary"] * (0.7 + 0.3 * qn) / 1000.0) * 1000, "years": 2, "role": "Lead rookie",
 			"objective": "Finish in the top %d" % (8 - i + 3), "kind": "start"})
 	return out
@@ -44,6 +59,7 @@ static func new_game(name: String, offer: Dictionary) -> Career:
 	var c := Career.new()
 	c.driver_name = name if name.strip_edges() != "" else "Rookie"
 	c.contract = {"team": offer["team"], "years_left": offer["years"], "salary": offer["salary"], "role": offer["role"]}
+	c.credits = 6000
 	c.build_field()
 	c.news.append("%s signs with %s for the F3 Academy season." % [c.driver_name, offer["team"]])
 	return c
@@ -51,6 +67,10 @@ static func new_game(name: String, offer: Dictionary) -> Career:
 
 func series() -> Dictionary:
 	return SeriesData.series(series_idx)
+
+
+func per_team() -> int:
+	return int(series().get("per_team", 1))
 
 
 func build_field() -> void:
@@ -64,19 +84,27 @@ func build_field() -> void:
 		names[i] = names[j]
 		names[j] = tmp
 	var teams: Array = SeriesData.TEAMS[series_idx]
+	var k := 0
 	for i in teams.size():
-		var q := 1.04 - i * 0.025 + rng.randf_range(-0.012, 0.012)
+		var q := SeriesData.team_car(series_idx, i) + rng.randf_range(-0.012, 0.012)
 		var qn := clampf((q - 0.865) / 0.175, 0.0, 1.0)
-		var skill := clampf(0.38 + qn * 0.42 + series_idx * 0.06 + rng.randf_range(-0.1, 0.1), 0.15, 0.97)
-		field.append({"team": teams[i][0], "color": teams[i][1], "car": q, "qn": qn,
-			"driver": names[i] if names[i] != driver_name else names[i] + " Jr", "skill": skill, "is_player": false})
+		for seat in per_team():
+			var skill := clampf(0.38 + qn * 0.42 + series_idx * 0.06 + rng.randf_range(-0.1, 0.1) - seat * 0.04, 0.15, 0.97)
+			var nm := names[k % names.size()]
+			k += 1
+			field.append({"team": teams[i][0], "color": teams[i][1], "car": q, "qn": qn, "seat": seat,
+				"driver": nm if nm != driver_name else nm + " Jr", "skill": skill, "is_player": false})
 	var found := false
-	for e in field:
-		if e["team"] == contract.get("team", ""):
-			e["driver"] = driver_name
-			e["skill"] = rating / 100.0
-			e["is_player"] = true
-			found = true
+	for e in field:                                      # the player takes the team's first free seat (lead driver: seat 0)
+		if e["team"] == contract.get("team", "") and not found:
+			var seat_pick: int = 0 if String(contract.get("role", "")).contains("Lead") or per_team() == 1 else mini(1, per_team() - 1)
+			for e2 in field:
+				if e2["team"] == e["team"] and int(e2["seat"]) == seat_pick:
+					e2["driver"] = driver_name
+					e2["skill"] = rating / 100.0
+					e2["is_player"] = true
+					found = true
+					break
 	if not found:                                         # safety: contract team missing -> take the last seat
 		field[field.size() - 1]["driver"] = driver_name
 		field[field.size() - 1]["skill"] = rating / 100.0
@@ -95,11 +123,98 @@ func player_entry() -> Dictionary:
 	return {}
 
 
-# ------------------------------------------------------------------ race weekend
+func teammate() -> Dictionary:
+	var me := player_entry()
+	for e in field:
+		if e["team"] == me.get("team", "") and not e["is_player"]:
+			return e
+	return {}
+
+
+# ------------------------------------------------------------------ the car and expected performance
+
+func upgrade_levels() -> float:
+	return float(int(upgrades["engine"]) + int(upgrades["aero"]) + int(upgrades["chassis"])) / 3.0
+
+
+## Multiplier on one aspect of your team's cars from the upgrades bought so far.
+func upgrade_mult(kind: String) -> float:
+	return 1.0 + 0.012 * float(int(upgrades.get(kind, 0)))
+
+
+func upgrade_cost(kind: String) -> int:
+	var lvl := int(upgrades.get(kind, 0))
+	return int(float(series()["prize"]) * 0.45 * (1.0 + lvl * 0.55) / 100.0) * 100
+
+
+func can_upgrade(kind: String) -> bool:
+	return week_step == 0 and phase == "hub" and int(upgrades.get(kind, 0)) < MAX_UPGRADE and credits >= upgrade_cost(kind)
+
+
+func buy_upgrade(kind: String) -> bool:
+	if not can_upgrade(kind):
+		return false
+	credits -= upgrade_cost(kind)
+	upgrades[kind] = int(upgrades[kind]) + 1
+	news.insert(0, "Upgrade fitted: %s now level %d." % [UPGRADES[kind], upgrades[kind]])
+	return true
+
+
+## 0..1: how good the driver's results and recent form say they are, combining skill and past performances.
+func driver_strength() -> float:
+	return clampf(rating / 100.0 + form, 0.15, 1.0)
+
+
+## 0..1 car quality of a field entry, with your upgrades for your own team.
+func car_strength(e: Dictionary) -> float:
+	var qn: float = e["qn"]
+	if e["team"] == contract.get("team", ""):
+		qn += 0.069 * upgrade_levels()
+	return qn
+
+
+## One number for "how fast do we expect this entry to be": the car and the driver together.
+func performance(e: Dictionary) -> float:
+	var skill: float = driver_strength() if e["is_player"] else float(e["skill"])
+	return car_strength(e) * 0.55 + skill * 0.45
+
+
+func expected_position() -> int:
+	var ranked := field.duplicate()
+	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return performance(a) > performance(b))
+	for i in ranked.size():
+		if ranked[i]["is_player"]:
+			return i + 1
+	return field.size()
+
+
+# ------------------------------------------------------------------ calendar: weeks
+
+func week_number() -> int:
+	return round_idx * 3 + week_step + 1
+
+
+func weeks_total() -> int:
+	return int(series()["rounds"]) * 3
+
+
+func step_name() -> String:
+	return STEPS[week_step]
+
+
+func advance_week() -> void:
+	if week_step < 2:
+		week_step += 1
+
 
 ## Circuit for the next round. Season 1 starts at the Academy Ring; later seasons rotate the calendar.
 func circuit_for_round() -> int:
-	return (round_idx + (season - 1) * 2) % Circuits.count()
+	var k := round_idx + (season - 1) * 2
+	if series_idx >= 1:                              # F2 and F1 race on the real-world circuits
+		var real: Array[int] = Circuits.real_indices()
+		return real[k % real.size()]
+	var fiction: Array[int] = Circuits.fictional_indices()
+	return fiction[k % fiction.size()]
 
 
 func venue() -> String:
@@ -131,42 +246,113 @@ func grid_specs() -> Array[Dictionary]:
 	var specs: Array[Dictionary] = []
 	for e in field:
 		var qn: float = e["qn"]
+		var mine: bool = e["team"] == contract.get("team", "")
+		var pm := upgrade_mult("engine") if mine else 1.0
+		var gm := upgrade_mult("chassis") if mine else 1.0
+		var dm := upgrade_mult("aero") if mine else 1.0
+		if e["is_player"]:
+			gm *= 1.0 + practice_bonus
 		specs.append({"name": e["driver"], "color": Color(String(e["color"])), "is_player": e["is_player"], "team": e["team"],
 			"ai_skill": 0.86 + 0.12 * float(e["skill"]),
-			"power": float(s["power"]) * (0.92 + 0.16 * qn), "grip": float(s["grip"]) * (0.97 + 0.06 * qn),
-			"downforce": float(s["downforce"]) * (0.95 + 0.10 * qn),
-			"pace": qn * 55.0 + float(e["skill"]) * 45.0 + r.randf_range(-4.0, 4.0)})
+			"power": float(s["power"]) * (0.92 + 0.16 * qn) * pm, "grip": float(s["grip"]) * (0.97 + 0.06 * qn) * gm,
+			"downforce": float(s["downforce"]) * (0.95 + 0.10 * qn) * dm,
+			"pace": performance(e) * 100.0 + r.randf_range(-4.0, 4.0)})
 	specs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["pace"] > b["pace"])
 	return specs
 
 
-func race_config() -> Dictionary:
+func race_config(level := 0) -> Dictionary:
 	var s := series()
 	var circ := circuit_for_round()
-	return {"mode": "career", "grid": grid_specs(), "laps": Circuits.laps_for(circ, int(s["laps"])), "weather": weather_for_round(),
-		"circuit": circ, "venue": venue(),
+	return {"mode": "career", "grid": grid_specs(), "laps": Circuits.laps_for(circ, int(s["laps"]), level),
+		"weather": weather_for_round(), "circuit": circ, "venue": venue(), "strategy": strategy.duplicate(),
 		"series": s["name"], "round": round_idx + 1, "rounds": s["rounds"]}
 
 
-func expected_position() -> int:
-	var ranked := field.duplicate()
-	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return float(a["qn"]) * 0.55 + float(a["skill"]) * 0.45 > float(b["qn"]) * 0.55 + float(b["skill"]) * 0.45)
-	for i in ranked.size():
-		if ranked[i]["is_player"]:
-			return i + 1
-	return field.size()
+func practice_config() -> Dictionary:
+	var circ := circuit_for_round()
+	return {"mode": "practice", "grid": grid_specs(), "laps": 4, "weather": weather_for_round(), "circuit": circ, "venue": venue(),
+		"series": series()["name"], "round": round_idx + 1, "rounds": series()["rounds"]}
 
 
-## `order`: finishing order, each {name, finished, is_player}. Awards points/money, updates the player, advances the calendar.
-func record_race(order: Array[Dictionary]) -> Dictionary:
+## Free practice: the engineer's experience and judgment decide how much you learn about the car (a small grip bonus).
+func apply_practice(laps_done: int) -> float:
+	if practiced_round == round_idx + season * 100:
+		return practice_bonus
+	practiced_round = round_idx + season * 100
+	var eng: Dictionary = staff.get("engineer", Staff.default_member("engineer"))
+	var bonus := (0.004 + 0.010 * Staff.quality(eng)) * clampf(float(laps_done) / 3.0, 0.0, 1.0)
+	practice_bonus = bonus
+	news.insert(0, "Practice at %s: the car is better understood (+%.1f%% grip in the race)." % [venue(), bonus * 100.0])
+	return bonus
+
+
+# ------------------------------------------------------------------ staff
+
+func staff_cost_per_race() -> int:
+	var t := 0
+	for r in staff:
+		t += int(staff[r].get("salary", 0))
+	return int(float(t) / float(series()["rounds"]))
+
+
+func hire(role: String, member: Dictionary) -> bool:
+	if member.get("salary", 0) > money * 6 and int(member["salary"]) > 0:
+		return false                                       # can't possibly afford a season of it
+	staff[role] = member.duplicate()
+	news.insert(0, "Hired %s as %s." % [member["name"], Staff.ROLE_TITLES[role]])
+	return true
+
+
+func release(role: String) -> void:
+	if staff.has(role):
+		news.insert(0, "%s leaves the team." % staff[role]["name"])
+		staff.erase(role)
+
+
+# ------------------------------------------------------------------ pre-race strategy
+
+## Chance the team accepts the driver's strategy: reputation, role in the team and rating decide how much weight you carry.
+func strategy_influence() -> float:
+	var role := String(contract.get("role", "Driver"))
+	var bonus := 0.0
+	if role.contains("Lead driver"):
+		bonus = 0.24
+	elif role == "Driver":
+		bonus = 0.08
+	elif role.contains("Lead rookie"):
+		bonus = 0.03
+	return clampf(0.10 + 0.40 * reputation / 100.0 + bonus + 0.12 * (rating - 55.0) / 45.0 + 0.02 * (season - 1), 0.08, 0.92)
+
+
+func propose_strategy(start: int, pit_lap: int, roll := -1.0) -> Dictionary:
+	var chance := strategy_influence()
+	var r := roll if roll >= 0.0 else randf()
+	var tp: Dictionary = staff.get("principal", Staff.default_member("principal"))
+	if r <= chance:
+		strategy = {"start": start, "pit_lap": pit_lap, "accepted": true}
+		return {"accepted": true, "chance": chance, "message": "%s: Alright, we'll go with your plan." % tp["name"]}
+	strategy = {"start": TyreState.Compound.MEDIUM, "accepted": false}
+	return {"accepted": false, "chance": chance, "message": "%s: Thanks, but we're running our own strategy. Medium tyres to start." % tp["name"]}
+
+
+# ------------------------------------------------------------------ race results
+
+## `order`: finishing order, each {name, finished, is_player}. Awards points/money/credits, updates the player,
+## advances the calendar. `extra`: {best_lap, penalty_s, licence_lost, tp_orders, tp_followed, laps, circuit, stops}.
+func record_race(order: Array[Dictionary], extra := {}) -> Dictionary:
 	var s := series()
 	var pos := order.size()
 	var finished := false
+	var team_pts := 0
+	var me := player_entry()
 	for i in order.size():
 		var o: Dictionary = order[i]
 		var pts := SeriesData.POINTS[i] if (i < SeriesData.POINTS.size() and o["finished"]) else 0
 		points[o["name"]] = int(points.get(o["name"], 0)) + pts
+		for fe in field:
+			if fe["driver"] == o["name"] and fe["team"] == me.get("team", ""):
+				team_pts += pts
 		if o["is_player"]:
 			pos = i + 1
 			finished = o["finished"]
@@ -174,17 +360,45 @@ func record_race(order: Array[Dictionary]) -> Dictionary:
 	var pts_gained := SeriesData.POINTS[pos - 1] if (pos <= SeriesData.POINTS.size() and finished) else 0
 	var prize := int(float(s["prize"]) * (1.0 - float(pos - 1) / float(order.size()) * 0.9) * (1.0 if finished else 0.3))
 	var pay := int(float(contract["salary"]) / float(s["rounds"]))
-	money += prize + pay
+	var wages := staff_cost_per_race()
+	money += prize + pay - wages
+	# Team credits: the team's results (both cars) plus following the principal's instructions.
+	var base_credit := float(s["prize"]) * 0.5
+	var team_credit := int(base_credit * (0.3 + 1.1 * float(team_pts) / 43.0) / 100.0) * 100
+	var orders := int(extra.get("tp_orders", 0))
+	var followed := int(extra.get("tp_followed", 0))
+	var obey_bonus := 0
+	if orders > 0:
+		obey_bonus = int(base_credit * 0.25 * float(followed) / float(orders) / 100.0) * 100
+	credits += team_credit + obey_bonus
 	var delta := float(exp_pos - pos)
 	reputation = clampf(reputation + clampf(delta * 1.3, -3.0, 4.5) + (2.0 if pos == 1 and finished else 0.0), 0.0, 100.0)
 	rating = clampf(rating + clampf(delta * 0.18, -0.3, 0.6), 30.0, 98.0)
+	form = clampf(form * 0.7 + delta * 0.012, -0.08, 0.08)
+	var lost := int(extra.get("licence_lost", 0))
+	if lost > 0:
+		licence -= lost
+		reputation = clampf(reputation - 0.5 * lost, 0.0, 100.0)
+		news.insert(0, "Stewards: %d licence point(s) deducted (%d left)." % [lost, maxi(licence, 0)])
+		if licence <= 0:
+			licence = 12
+			news.insert(0, "Licence points exhausted: a $%s fine and a damaged reputation." % fmt_money(int(s["prize"]) / 2))
+			money -= int(s["prize"]) / 2
+			reputation = clampf(reputation - 6.0, 0.0, 100.0)
 	results.append({"venue": venue(), "pos": pos, "pts": pts_gained, "finished": finished})
-	news.insert(0, "Round %d, %s: P%d (+%d pts). Prize and salary $%d. Reputation %s." % [
-		round_idx + 1, venue(), pos, pts_gained, prize + pay, "up" if delta > 0.5 else ("down" if delta < -0.5 else "steady")])
+	race_log.append({"season": season, "series": s["short"], "round": round_idx + 1, "venue": venue(), "pos": pos, "of": order.size(),
+		"pts": pts_gained, "finished": finished, "best_lap": float(extra.get("best_lap", -1.0)), "penalty_s": float(extra.get("penalty_s", 0.0)),
+		"laps": int(extra.get("laps", 0)), "stops": int(extra.get("stops", 0)), "team": contract["team"]})
+	news.insert(0, "Round %d, %s: P%d (+%d pts). Prize and salary $%s. Team earned %s credits. Reputation %s." % [
+		round_idx + 1, venue(), pos, pts_gained, fmt_money(prize + pay), fmt_money(team_credit + obey_bonus), "up" if delta > 0.5 else ("down" if delta < -0.5 else "steady")])
 	round_idx += 1
+	week_step = 0
+	practice_bonus = 0.0
+	strategy = {}
 	if round_idx >= int(s["rounds"]):
 		_end_season()
-	return {"pos": pos, "points": pts_gained, "prize": prize, "pay": pay, "expected": exp_pos}
+	return {"pos": pos, "points": pts_gained, "prize": prize, "pay": pay, "expected": exp_pos, "credits": team_credit,
+		"obey_bonus": obey_bonus, "orders": orders, "followed": followed, "wages": wages}
 
 
 func standings_table() -> Array[Dictionary]:
@@ -199,12 +413,45 @@ func standings_table() -> Array[Dictionary]:
 	return rows
 
 
+func team_table() -> Array[Dictionary]:
+	var by := {}
+	for r in standings_table():
+		var t: String = r["team"]
+		if not by.has(t):
+			by[t] = {"name": t, "team": t, "color": r["color"], "is_player": false, "points": 0}
+		by[t]["points"] += int(r["points"])
+		if r["is_player"]:
+			by[t]["is_player"] = true
+	var rows: Array[Dictionary] = []
+	for t in by:
+		rows.append(by[t])
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["points"] > b["points"])
+	return rows
+
+
 func player_standing() -> int:
 	var t := standings_table()
 	for i in t.size():
 		if t[i]["is_player"]:
 			return i + 1
 	return t.size()
+
+
+## Career totals for the history screen.
+func totals() -> Dictionary:
+	var wins := 0
+	var podiums := 0
+	var pts := 0
+	var best := 99
+	for r in race_log:
+		if r["finished"] and int(r["pos"]) == 1:
+			wins += 1
+		if r["finished"] and int(r["pos"]) <= 3:
+			podiums += 1
+		pts += int(r["pts"])
+		if r["finished"]:
+			best = mini(best, int(r["pos"]))
+	return {"races": race_log.size(), "wins": wins, "podiums": podiums, "points": pts, "best": best if best < 99 else 0}
 
 
 # ------------------------------------------------------------------ development
@@ -214,7 +461,7 @@ func training_cost() -> int:
 
 
 func can_train() -> bool:
-	return phase == "hub" and trained_round != round_idx + season * 100 and money >= training_cost()
+	return phase == "hub" and week_step == 0 and trained_round != round_idx + season * 100 and money >= training_cost()
 
 
 func train() -> bool:
@@ -258,7 +505,6 @@ func generate_offers() -> void:
 	offers.clear()
 	failed_talks.clear()
 	var pos := player_standing()
-	var cur := series()
 	# 1. Our own team: stay (if under contract) or renewal talks.
 	var me := player_entry()
 	var qn_me: float = me.get("qn", 0.3)
@@ -276,9 +522,9 @@ func generate_offers() -> void:
 	for i in teams.size():
 		if teams[i][0] == contract["team"]:
 			continue
-		var qn := clampf((1.04 - i * 0.025 - 0.865) / 0.175, 0.0, 1.0)
+		var qn := SeriesData.team_qn(series_idx, i)
 		if qn <= reach and offers.size() < 4:
-			offers.append({"team": teams[i][0], "color": teams[i][1], "series_idx": series_idx, "qn": qn, "car": 1.04 - i * 0.025,
+			offers.append({"team": teams[i][0], "color": teams[i][1], "series_idx": series_idx, "qn": qn, "car": SeriesData.team_car(series_idx, i),
 				"salary": _offer_salary(series_idx, qn), "years": 1 + (i % 3), "role": "Lead driver" if qn < reach - 0.3 else "Driver",
 				"objective": "Finish in the top %d" % clampi(8 - i + 2, 2, 6), "kind": "move"})
 	# 3. Promotion: a team in the next series.
@@ -289,9 +535,9 @@ func generate_offers() -> void:
 			var up: Array = SeriesData.TEAMS[series_idx + 1]
 			var added := 0
 			for i in range(up.size() - 1, -1, -1):             # worst teams first
-				var qn := clampf((1.04 - i * 0.025 - 0.865) / 0.175, 0.0, 1.0)
+				var qn := SeriesData.team_qn(series_idx + 1, i)
 				if qn <= reach_up + 0.2 and added < 2:
-					offers.append({"team": up[i][0], "color": up[i][1], "series_idx": series_idx + 1, "qn": qn, "car": 1.04 - i * 0.025,
+					offers.append({"team": up[i][0], "color": up[i][1], "series_idx": series_idx + 1, "qn": qn, "car": SeriesData.team_car(series_idx + 1, i),
 						"salary": _offer_salary(series_idx + 1, qn), "years": 2, "role": "Rookie in %s" % nxt["short"],
 						"objective": "Learn and score points", "kind": "promotion"})
 					added += 1
@@ -339,10 +585,14 @@ func sign(offer: Dictionary, salary: int, years: int) -> bool:
 			return false
 		money -= cost
 		news.insert(0, "Paid a $%s buy-out to leave %s." % [fmt_money(cost), contract["team"]])
+	if moving:
+		upgrades = {"engine": 0, "aero": 0, "chassis": 0}        # the upgrades belong to the team you leave
+		credits = 4000 + int(float(SeriesData.series(offer["series_idx"])["prize"]) * 0.2)
 	contract = {"team": offer["team"], "years_left": years, "salary": salary, "role": offer["role"]}
 	series_idx = offer["series_idx"]
 	season += 1
 	round_idx = 0
+	week_step = 0
 	phase = "hub"
 	offers.clear()
 	build_field()
@@ -366,7 +616,9 @@ static func fmt_money(v: int) -> String:
 func to_dict() -> Dictionary:
 	return {"driver_name": driver_name, "rating": rating, "reputation": reputation, "money": money, "season": season,
 		"series_idx": series_idx, "round_idx": round_idx, "contract": contract, "points": points, "results": results,
-		"history": history, "news": news, "phase": phase, "offers": offers, "trained_round": trained_round}
+		"history": history, "news": news, "phase": phase, "offers": offers, "trained_round": trained_round,
+		"credits": credits, "week_step": week_step, "staff": staff, "upgrades": upgrades, "form": form, "licence": licence,
+		"practice_bonus": practice_bonus, "practiced_round": practiced_round, "race_log": race_log, "strategy": strategy}
 
 
 static func from_dict(d: Dictionary) -> Career:
@@ -375,18 +627,33 @@ static func from_dict(d: Dictionary) -> Career:
 	c.rating = float(d.get("rating", 60.0))
 	c.reputation = float(d.get("reputation", 18.0))
 	c.money = int(d.get("money", 0))
+	c.credits = int(d.get("credits", 0))
 	c.season = int(d.get("season", 1))
 	c.series_idx = int(d.get("series_idx", 0))
 	c.round_idx = int(d.get("round_idx", 0))
+	c.week_step = int(d.get("week_step", 0))
 	c.contract = d.get("contract", {})
 	c.phase = d.get("phase", "hub")
 	c.trained_round = int(d.get("trained_round", -1))
+	c.form = float(d.get("form", 0.0))
+	c.licence = int(d.get("licence", 12))
+	c.practice_bonus = float(d.get("practice_bonus", 0.0))
+	c.practiced_round = int(d.get("practiced_round", -1))
+	var st: Dictionary = d.get("staff", {})
+	for r in st:
+		c.staff[r] = st[r]
+	var up: Dictionary = d.get("upgrades", {})
+	for k in ["engine", "aero", "chassis"]:
+		c.upgrades[k] = int(up.get(k, 0))
+	c.strategy = d.get("strategy", {})
 	for h in d.get("history", []):
 		c.history.append(h)
 	for n in d.get("news", []):
 		c.news.append(String(n))
 	for r in d.get("results", []):
 		c.results.append(r)
+	for r in d.get("race_log", []):
+		c.race_log.append(r)
 	for o in d.get("offers", []):
 		c.offers.append(o)
 	c.build_field()                       # deterministic from series/season/contract

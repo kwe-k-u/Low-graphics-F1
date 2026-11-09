@@ -14,6 +14,7 @@ const DATA := {
 
 var compound: int
 var wear := 0.0
+var wear_scale := 1.0           # long races wear tyres more slowly per lap so strategies stay sensible
 var temp := 0.5
 
 
@@ -45,7 +46,7 @@ func update(delta: float, load: float, wetness: float) -> void:
 	var target := clampf(0.2 + 0.45 * load + float(d["heat"]) + (0.3 if wrong else 0.0), 0.0, 1.0)
 	temp += (target - temp) * minf(delta / 8.0, 1.0)
 
-	var rate := load / float(d["life"])
+	var rate := load / float(d["life"]) * wear_scale
 	if wrong:
 		rate *= 3.0
 	if temp > 0.85:

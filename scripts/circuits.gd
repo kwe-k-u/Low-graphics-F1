@@ -51,13 +51,71 @@ const LIST: Array[Dictionary] = [
 			Vector2(-150, -270), Vector2(-200, -225), Vector2(-275, -240), Vector2(-315, -180), Vector2(-260, -115),
 			Vector2(-185, -80), Vector2(-195, 5), Vector2(-255, 45), Vector2(-250, 125), Vector2(-170, 165),
 			Vector2(-95, 185), Vector2(-35, 170), Vector2(-8, 115)]},
+	# ---- Real-world Formula 1 circuits: simplified outlines drawn at roughly half scale (keeping the characteristic
+	# silhouette and corner order), run at the real race distance on the Racer / Tournament lap levels.
+	{"name": "Monza (Italy)", "blurb": "The Temple of Speed: flat-out straights, chicanes and the Parabolica.", "lap_factor": 0.38, "laps_real": 53, "real": true,
+		"ground": Color(0.14, 0.36, 0.14), "daylight": 1.0, "props": [{"prop": "pine", "count": 300, "min": 24, "max": 100, "size": Vector2(1.0, 1.7), "colors": [Color(0.10, 0.32, 0.14), Color(0.12, 0.38, 0.16)]}, {"prop": "grandstand", "count": 5, "min": 30, "max": 44, "size": Vector2(1.0, 1.3), "colors": [Color(0.8, 0.8, 0.82), Color(0.85, 0.2, 0.15)]}],
+		"points": [
+			Vector2(0, 0), Vector2(0, -150), Vector2(0, -330), Vector2(0, -520), Vector2(-5, -600), Vector2(30, -655), Vector2(15, -715),
+			Vector2(55, -790), Vector2(135, -830), Vector2(235, -835), Vector2(310, -810), Vector2(350, -770), Vector2(385, -745), Vector2(440, -720),
+			Vector2(495, -660), Vector2(515, -570), Vector2(520, -450), Vector2(535, -360), Vector2(520, -300), Vector2(540, -235), Vector2(525, -150),
+			Vector2(520, -40), Vector2(505, 90), Vector2(470, 190), Vector2(390, 245), Vector2(280, 255), Vector2(170, 235), Vector2(85, 190), Vector2(30, 125)]},
+	{"name": "Silverstone (Britain)", "blurb": "Fast, flowing and unforgiving: Maggotts, Becketts, Chapel.", "lap_factor": 0.36, "laps_real": 52, "real": true,
+		"ground": Color(0.18, 0.38, 0.16), "daylight": 0.9, "props": [{"prop": "pine", "count": 120, "min": 22, "max": 90, "size": Vector2(0.9, 1.5), "colors": [Color(0.12, 0.34, 0.16), Color(0.16, 0.4, 0.18)]}, {"prop": "grandstand", "count": 4, "min": 30, "max": 44, "size": Vector2(1.0, 1.3), "colors": [Color(0.75, 0.78, 0.82), Color(0.2, 0.3, 0.6)]}],
+		"points": [
+			Vector2(0, 0), Vector2(0, -150), Vector2(10, -280), Vector2(60, -360), Vector2(140, -390), Vector2(205, -350), Vector2(215, -280),
+			Vector2(255, -225), Vector2(330, -205), Vector2(405, -230), Vector2(470, -190), Vector2(500, -120), Vector2(490, -40), Vector2(445, 15),
+			Vector2(380, 40), Vector2(330, 95), Vector2(340, 170), Vector2(410, 215), Vector2(430, 295), Vector2(380, 360), Vector2(290, 370),
+			Vector2(215, 330), Vector2(150, 285), Vector2(80, 255), Vector2(30, 200), Vector2(10, 130)]},
+	{"name": "Spa-Francorchamps (Belgium)", "blurb": "The classic: Eau Rouge, Pouhon and the Kemmel straight.", "lap_factor": 0.30, "laps_real": 44, "real": true,
+		"ground": Color(0.10, 0.30, 0.12), "daylight": 0.85, "props": [{"prop": "pine", "count": 520, "min": 14, "max": 90, "size": Vector2(1.0, 2.0), "colors": [Color(0.08, 0.26, 0.12), Color(0.10, 0.32, 0.14), Color(0.12, 0.36, 0.16)]}],
+		"points": [
+			Vector2(0, 0), Vector2(0, -160), Vector2(-10, -250), Vector2(25, -310), Vector2(85, -350), Vector2(130, -430), Vector2(165, -520), Vector2(230, -590),
+			Vector2(330, -620), Vector2(440, -610), Vector2(540, -560), Vector2(590, -480), Vector2(560, -400), Vector2(490, -350), Vector2(470, -270),
+			Vector2(520, -200), Vector2(600, -170), Vector2(660, -110), Vector2(650, -30), Vector2(590, 20), Vector2(510, 40), Vector2(430, 110),
+			Vector2(340, 150), Vector2(250, 120), Vector2(175, 150), Vector2(115, 215), Vector2(40, 235), Vector2(-25, 190), Vector2(-20, 110)]},
+	{"name": "Interlagos (Brazil)", "blurb": "Short, hilly and anti-clockwise. The Senna S starts it all.", "lap_factor": 0.55, "laps_real": 71, "real": true,
+		"ground": Color(0.16, 0.34, 0.14), "daylight": 1.0, "props": [{"prop": "pine", "count": 180, "min": 22, "max": 90, "size": Vector2(0.9, 1.5), "colors": [Color(0.10, 0.34, 0.14), Color(0.14, 0.4, 0.18)]}, {"prop": "grandstand", "count": 5, "min": 28, "max": 42, "size": Vector2(1.0, 1.3), "colors": [Color(0.9, 0.8, 0.2), Color(0.2, 0.55, 0.3)]}],
+		"points": [
+			Vector2(0, 0), Vector2(0, -150), Vector2(-20, -250), Vector2(-85, -300), Vector2(-120, -365), Vector2(-90, -430), Vector2(-150, -475),
+			Vector2(-235, -470), Vector2(-300, -420), Vector2(-345, -345), Vector2(-335, -265), Vector2(-270, -215), Vector2(-250, -140), Vector2(-290, -70),
+			Vector2(-280, 10), Vector2(-215, 55), Vector2(-175, 125), Vector2(-195, 200), Vector2(-150, 250), Vector2(-80, 230), Vector2(-40, 170), Vector2(-15, 110)]},
+	{"name": "Albert Park (Australia)", "blurb": "A fast park circuit round the lake. Walls close by.", "lap_factor": 0.45, "laps_real": 58, "real": true,
+		"ground": Color(0.20, 0.42, 0.18), "daylight": 1.0, "props": [{"prop": "pine", "count": 200, "min": 20, "max": 85, "size": Vector2(0.8, 1.4), "colors": [Color(0.16, 0.42, 0.18), Color(0.2, 0.46, 0.2)]}, {"prop": "grandstand", "count": 4, "min": 28, "max": 42, "size": Vector2(1.0, 1.3), "colors": [Color(0.9, 0.9, 0.92), Color(0.15, 0.35, 0.6)]}],
+		"points": [
+			Vector2(0, 0), Vector2(0, -150), Vector2(0, -290), Vector2(40, -370), Vector2(115, -400), Vector2(195, -380), Vector2(255, -325), Vector2(330, -300),
+			Vector2(405, -325), Vector2(450, -390), Vector2(525, -405), Vector2(590, -360), Vector2(600, -280), Vector2(560, -205), Vector2(575, -125),
+			Vector2(540, -55), Vector2(465, -15), Vector2(385, 15), Vector2(330, 80), Vector2(240, 105), Vector2(160, 85), Vector2(105, 135), Vector2(60, 195), Vector2(5, 160)]},
 ]
 
 
-## Race length: `base_laps` is the count for the 1.2 km Academy Ring; longer circuits get proportionally fewer laps
-## (never fewer than 3, so pit strategy still matters).
-static func laps_for(idx: int, base_laps: int) -> int:
-	return maxi(3, int(round(base_laps * float(get_circuit(idx)["lap_factor"]))))
+## Race length by level: 0 Rookie = a short race (`base_laps` is the count for the 1.2 km Academy Ring; longer circuits get
+## proportionally fewer, never under 3); 1 Racer = half the real-life distance; 2 Tournament = the full real-life lap count.
+static func laps_for(idx: int, base_laps: int, level := 0) -> int:
+	var c := get_circuit(idx)
+	var real: int = int(c.get("laps_real", 60))
+	match level:
+		2:
+			return real
+		1:
+			return maxi(int(round(real / 2.0)), 5)
+	return maxi(3, int(round(base_laps * float(c["lap_factor"]))))
+
+
+static func real_indices() -> Array[int]:
+	var out: Array[int] = []
+	for i in LIST.size():
+		if LIST[i].get("real", false):
+			out.append(i)
+	return out
+
+
+static func fictional_indices() -> Array[int]:
+	var out: Array[int] = []
+	for i in LIST.size():
+		if not LIST[i].get("real", false):
+			out.append(i)
+	return out
 
 
 static func count() -> int:

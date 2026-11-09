@@ -33,10 +33,19 @@ func build() -> void:
 			var rel := ((i + n / 2) % n) - n / 2                   # signed samples from the start line
 			if absi(rel) < 40 and side > 0.0 and dist < 52.0:      # pit lane + garages live here
 				continue
-			if _distance_to_track(pos) < float(st["min"]) - 2.0:
-				continue
 			var sz: Vector2 = st["size"]
 			var k := rng.randf_range(sz.x, sz.y)
+			# Big props need their whole footprint clear of the road, not just their centre.
+			var half := 0.0
+			match String(st["prop"]):
+				"building": half = k * 1.4 * 0.75
+				"grandstand": half = k * 21.0
+				"container": half = k * 6.5
+			var need := maxf(float(st["min"]) - 2.0, Track.WIDTH * 0.5 + half + 8.0)
+			if _distance_to_track(pos) < need:
+				continue
+			if absi(rel) < 60 and side > 0.0 and dist < 52.0 + half:
+				continue
 			var yaw := rng.randf() * TAU
 			var b := Basis(Vector3.UP, yaw)
 			var y := 0.0

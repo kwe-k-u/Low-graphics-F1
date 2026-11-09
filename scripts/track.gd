@@ -9,7 +9,7 @@ const CORNER_RADIUS := 165.0   # anything tighter than this is a numbered corner
 
 # Pit lane: runs parallel to the start/finish straight on the right-hand side.
 const PIT_ENTRY_BACK := 26     # entry is this many samples before the line
-const PIT_LEN := 52            # samples from entry to exit
+const PIT_LEN := 60            # samples from entry to exit
 const PIT_BOX_FIRST := 10
 const PIT_BOX_GAP := 4         # 16 m between boxes
 const PIT_LIMIT := 22.0        # m/s (~80 km/h)

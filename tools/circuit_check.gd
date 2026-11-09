@@ -4,7 +4,7 @@ extends SceneTree
 ## and renders a top-down contact sheet to screenshots/circuits/sheet.png (white = start, yellow = corners, blue = pit lane).
 
 const CELL := 420
-const COLS := 3
+const COLS := 4
 
 
 func _draw_line(img: Image, a: Vector2, b: Vector2, col: Color, w := 2) -> void:

@@ -13,6 +13,7 @@ const ITERATIONS := 140
 const RELAX := 1.4             # over-relaxation (< 2) for faster convergence
 const GRIP_USED := 0.78        # share of the car's grip the advice uses (human-friendly)
 const A_BRAKE := 16.0          # m/s^2 the advice assumes for braking
+const DYN_AHEAD := 110          # samples (440 m) ahead of the car that follow the car's live speed
 const COLOR_GREEN := Color(0.20, 1.0, 0.35, 0.85)
 const COLOR_YELLOW := Color(1.0, 0.86, 0.10, 0.88)
 const COLOR_RED := Color(1.0, 0.20, 0.15, 0.92)
@@ -32,6 +33,8 @@ var _mesh := MeshInstance3D.new()
 var _material := StandardMaterial3D.new()
 var _grip := -1.0
 var _timer := 0.0
+var _dyn_timer := 0.0
+var _shown := PackedInt32Array()      # actions currently drawn (ideal advice + live colouring ahead of the car)
 
 
 func _ready() -> void:
@@ -52,18 +55,51 @@ func _process(delta: float) -> void:
 	if not visible or race == null:
 		return
 	_timer += delta
-	if _timer < 2.0:
+	_dyn_timer += delta
+	if _timer >= 2.0:
+		_timer = 0.0
+		var g := race.player.tyres.grip_multiplier(weather.wetness, weather.grip)
+		if absf(g - _grip) > 0.02:
+			refresh(g)
+			return
+	if _dyn_timer >= 0.1:
+		_dyn_timer = 0.0
+		_update_dynamic()
+
+
+## Colour the stretch ahead of the car by what the car must do AT ITS CURRENT SPEED to match the advised speed there:
+## red = brake, yellow = lift off and coast, green = on the throttle. (The rest of the lap shows the ideal-lap advice.)
+func _update_dynamic() -> void:
+	var p := race.player
+	if p.finished or p.in_pit_sequence() or points.is_empty():
 		return
-	_timer = 0.0
-	var g := race.player.tyres.grip_multiplier(weather.wetness, weather.grip)
-	if absf(g - _grip) > 0.02:
-		refresh(g)
+	var n := points.size()
+	var v := maxf(p.car.forward_speed, 0.0)
+	var changed := false
+	var shown := actions.duplicate()
+	for k in DYN_AHEAD:
+		var i := (p.last_idx + k) % n
+		var adv := speeds[i]
+		var a: int
+		if v > adv + 2.5:
+			a = Action.BRAKE
+		elif v > adv - 1.5:
+			a = Action.HOLD
+		else:
+			a = Action.THROTTLE
+		shown[i] = a
+	if shown != _shown:
+		_shown = shown
+		changed = true
+	if changed:
+		_build_mesh()
 
 
 ## Recompute the advised speeds and recolour the ribbon for a given tyre/surface grip multiplier.
 func refresh(grip_scale: float) -> void:
 	_grip = grip_scale
 	_compute_profile(grip_scale)
+	_shown = actions.duplicate()
 	_build_mesh()
 
 
@@ -174,7 +210,7 @@ func _build_mesh() -> void:
 		var b := points[(i + 1) % n] + Vector3(0, LINE_Y, 0)
 		var end := a + (b - a) * 0.78                                # dashes with small gaps
 		var side := (b - a).cross(Vector3.UP).normalized() * HALF_W
-		var col := color_for(actions[i])
+		var col := color_for(_shown[i] if _shown.size() == n else actions[i])
 		for v in [a - side, end - side, end + side, a - side, end + side, a + side]:
 			st.set_color(col)
 			st.set_normal(Vector3.UP)

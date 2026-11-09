@@ -37,6 +37,7 @@ var power_mult := 1.0          # career: engine power of this team/series
 var grip_mult := 1.0           # career: tyre/chassis grip of this team/series (applied by RaceManager into `grip`)
 var downforce_mult := 1.0
 
+var tow := 0.0           # 0..1 slipstream strength (set by the race controller): cuts drag
 var grip := 1.0          # tyre/surface multiplier, set by the race controller
 var locked := false      # grid / pit service: brakes held, inputs ignored
 var body_color := Color(0.85, 0.05, 0.05)
@@ -326,7 +327,7 @@ func _physics_process(delta: float) -> void:
 	var df := downforce_k * sp * sp
 	apply_force(-bas.y * df * df_front, bas * Vector3(0, -0.2, 1.6))
 	apply_force(-bas.y * df * (1.0 - df_front), bas * Vector3(0, -0.2, -1.4))
-	apply_central_force(-v * sp * drag_k)
+	apply_central_force(-v * sp * drag_k * (1.0 - 0.32 * tow))
 
 	# 4. Drivetrain and per-wheel tyre forces.
 	var drive := _drivetrain(dt)

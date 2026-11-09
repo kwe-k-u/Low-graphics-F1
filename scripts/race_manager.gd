@@ -7,7 +7,7 @@ enum State { GRID, COUNTDOWN, RACING, FINISHED }
 const GRID_SIZE := 8
 const PLAYER_SLOT := 4      # 0 = pole (P5 start)
 const GRID_WAIT := 3.0
-const APPROACH_SAMPLES := 100   # pit-in sequence starts up to 400 m before the entry
+const APPROACH_SAMPLES := 100   # window (up to 400 m before the entry) in which a pit call can be taken up
 const STOP_TIME := 2.4          # seconds for a four-tyre change
 const MANDATORY_PENALTY := 10.0 # dry race: must use two different compounds
 const DRIVERS: Array[String] = ["Moreau", "Tanaka", "Okafor", "Lindqvist", "YOU", "Novak", "Rossi", "Haddad"]
@@ -39,6 +39,16 @@ var _hold := 1.0
 var _since_player_finish := 0.0
 
 
+var strategy := {}          # career: the agreed pre-race plan {start, pit_lap}
+var wear_scale := 1.0
+
+
+func _new_tyres(compound: int, temp: float) -> TyreState:
+	var t := TyreState.new(compound, temp)
+	t.wear_scale = wear_scale
+	return t
+
+
 func _default_grid() -> Array[Dictionary]:
 	var g: Array[Dictionary] = []
 	for s in GRID_SIZE:
@@ -50,6 +60,7 @@ func _default_grid() -> Array[Dictionary]:
 
 func _ready() -> void:
 	var n := track.samples.size()
+	wear_scale = clampf(1.5 * float(Circuits.laps_for(track.circuit_idx, 5, 0)) / float(maxi(laps, 1)), 0.05, 1.0)
 	var specs := grid if not grid.is_empty() else _default_grid()
 	for s in specs.size():
 		var spec: Dictionary = specs[s]
@@ -57,7 +68,8 @@ func _ready() -> void:
 			continue
 		var e := RaceEntry.new()
 		e.is_player = spec["is_player"]
-		e.manual = e.is_player and not player_ai
+		e.manual = e.is_player and not player_ai and not spec.get("ai_controlled", false)
+		e.tp_team = spec.get("tp", false)
 		e.name = spec["name"]
 		e.box = s
 		var idx := (n - 2 * (s + 1)) % n                 # 8 m between grid slots
@@ -68,7 +80,7 @@ func _ready() -> void:
 		if e.is_player and setup != null:
 			car.apply_setup(setup)
 		car.locked = true
-		car.ai_ghosting = not e.is_player
+		car.ai_ghosting = not e.is_player or e.tp_team
 		car.transform = Transform3D(
 			Car.facing(track.tangent_at(idx)),
 			track.samples[idx] + track.right_at(idx) * lat + Vector3(0, 0.8, 0))
@@ -77,7 +89,7 @@ func _ready() -> void:
 		e.last_idx = idx
 		e.total = idx - n
 
-		e.tyres = TyreState.new(_pick_start_compound(e), 0.5)
+		e.tyres = _new_tyres(_pick_start_compound(e), 0.5)
 		e.compounds_used = [e.tyres.compound]
 		e.next_compound = TyreState.Compound.HARD
 		e.pit_path = track.pit_path(s)
@@ -106,7 +118,7 @@ func _pick_start_compound(e: RaceEntry) -> int:
 	if weather.wetness >= 0.5:
 		return TyreState.Compound.WET
 	if e.is_player:
-		return TyreState.Compound.MEDIUM
+		return int(strategy.get("start", TyreState.Compound.MEDIUM))
 	var r := randf()
 	if r < 0.35:
 		return TyreState.Compound.SOFT
@@ -133,6 +145,9 @@ func _physics_process(delta: float) -> void:
 		_update_progress(e, n, delta)
 		_update_pit(e, n, delta)
 	order = _standings()
+	if is_racing():
+		_update_tow()
+		_stewards(delta)
 
 	if state == State.RACING and player.finished:
 		_since_player_finish += delta
@@ -140,6 +155,94 @@ func _physics_process(delta: float) -> void:
 			state = State.FINISHED
 			if verbose:
 				_print_results()
+
+
+signal penalty_given(entry: RaceEntry, secs: float, points: int, reason: String)
+signal steward_warning(entry: RaceEntry, text: String)
+
+const TOW_MIN := 5.0       # m behind the car ahead where the wake starts to help
+const TOW_MAX := 38.0      # m: the zone's far end (where the cue starts)
+const LIMITS_STRIKES := 3
+
+
+## Slipstream: sit in the wake of a car ahead (within a car-width) and drag falls. The strongest effect is close up.
+func _update_tow() -> void:
+	for e in entries:
+		e.tow = 0.0
+		e.tow_target = null
+		e.tow_dist = 999.0
+		if e.in_pit_sequence() or e.finished:
+			continue
+		var f := e.car.global_basis.z
+		f.y = 0.0
+		f = f.normalized()
+		var r := f.cross(Vector3.UP)
+		for o in entries:
+			if o == e or o.in_pit_sequence():
+				continue
+			var rel := o.car.global_position - e.car.global_position
+			var ahead := rel.dot(f)
+			if ahead < 3.0 or ahead > TOW_MAX + 40.0:
+				continue
+			if o.car.global_basis.z.dot(f) < 0.7:                # must be heading the same way
+				continue
+			var lat := absf(rel.dot(r))
+			if ahead < e.tow_dist:
+				e.tow_dist = ahead
+				e.tow_target = o
+			if ahead <= TOW_MAX and lat < 2.4:
+				var s := clampf(1.0 - (ahead - TOW_MIN) / (TOW_MAX - TOW_MIN), 0.15, 1.0) * clampf(1.0 - (lat - 0.8) / 1.6, 0.0, 1.0)
+				e.tow = maxf(e.tow, s)
+		e.car.tow = move_toward(e.car.tow, e.tow, 0.06)
+
+
+func add_penalty(e: RaceEntry, secs: float, points: int, reason: String) -> void:
+	e.penalty += secs
+	e.licence_points_lost += points
+	e.penalties.append({"secs": secs, "points": points, "reason": reason})
+	if verbose:
+		print("[steward] %s +%.0fs %d pts: %s" % [e.name, secs, points, reason])
+	penalty_given.emit(e, secs, points, reason)
+
+
+## Track limits (three strikes = +5 s) and avoidable contact from behind (+5 s, 2 licence points).
+func _stewards(delta: float) -> void:
+	for e in entries:
+		e._contact_cd = maxf(e._contact_cd - delta, 0.0)
+		if e.finished or e.in_pit_sequence():
+			e._offtrack_run = 0.0
+			continue
+		var on := track.lateral_distance(e.car.global_position, e.last_idx) < Track.WIDTH * 0.5 + 0.8
+		if on:
+			e._offtrack_run = 0.0
+		else:
+			var before := e._offtrack_run
+			e._offtrack_run += delta
+			if before < 1.0 and e._offtrack_run >= 1.0 and e.car.speed_kmh() > 40.0:
+				e.limit_strikes += 1
+				if e.limit_strikes % LIMITS_STRIKES == 0:
+					add_penalty(e, 5.0, 1, "exceeding track limits")
+				else:
+					steward_warning.emit(e, "Track limits: warning %d of %d" % [e.limit_strikes % LIMITS_STRIKES, LIMITS_STRIKES])
+	# Contact: the car behind is to blame (the human only; the AI ghost through each other anyway).
+	var p := player
+	if p == null or p._contact_cd > 0.0:
+		return
+	var f := p.car.global_basis.z
+	f.y = 0.0
+	f = f.normalized()
+	var r := f.cross(Vector3.UP)
+	for o in entries:
+		if o == p or o.in_pit_sequence():
+			continue
+		var rel := o.car.global_position - p.car.global_position
+		var lon := rel.dot(f)
+		if absf(rel.dot(r)) < 2.0 and lon > 0.0 and lon < 4.9:
+			var closing := p.car.linear_velocity.dot(f) - o.car.linear_velocity.dot(f)
+			if closing > 3.0:
+				p._contact_cd = 8.0
+				add_penalty(p, 5.0, 2, "causing a collision with %s" % o.name)
+				return
 
 
 func _go() -> void:
@@ -171,6 +274,8 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 	if racing:
 		var lat := absf(e.car.forward_speed * e.car.angular_velocity.y)
 		var load := clampf(0.35 + lat / 30.0 + e.car.brake_in * 0.2 + e.car.throttle_in * 0.1, 0.2, 1.6)
+		if e.ai != null and not e.manual:
+			load *= 1.0 + (e.ai.pace - 1.0) * 5.0     # pushing chews tyres, conserving saves them
 		if not on_track:
 			load *= 1.5
 		e.tyres.update(delta, load, weather.wetness)
@@ -192,7 +297,8 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 			if crossed >= laps and not e.finished:
 				e.finished = true
 				e.finish_time = race_time
-				e.penalty = 0.0 if e.mandatory_done() else MANDATORY_PENALTY
+				if not e.mandatory_done():
+					add_penalty(e, MANDATORY_PENALTY, 0, "not using two tyre compounds")
 				finish_order.append(e)
 
 
@@ -213,13 +319,15 @@ func _update_pit(e: RaceEntry, n: int, delta: float) -> void:
 		RaceEntry.Pit.NONE:
 			if e.finished:
 				return
-			if not e.manual:
+			if not e.manual and not e.tp_team:
 				_ai_pit_decision(e, delta)
 			if e.pit_request and back >= 1 and back <= APPROACH_SAMPLES:
-				# Only commit if we can still slow to the limiter before the entry.
+				# Take over as LATE as possible: only once the distance left is what braking to the limiter needs
+				# (plus a margin), so the driver keeps the car right up to the braking point.
 				var v := maxf(e.car.forward_speed, 0.0)
 				var need := (v * v - Track.PIT_LIMIT * Track.PIT_LIMIT) / (2.0 * AiDriver.A_BRAKE_PIT) + 25.0
-				if float(back) * Track.STEP >= need:
+				var dist_left := float(back) * Track.STEP
+				if dist_left >= need * 0.85 and (dist_left <= need + 60.0 or not e.manual):
 					e.pit_state = RaceEntry.Pit.APPROACH
 					e.pit_clock = 0.0
 		RaceEntry.Pit.APPROACH:
@@ -241,7 +349,7 @@ func _update_pit(e: RaceEntry, n: int, delta: float) -> void:
 		RaceEntry.Pit.SERVICE:
 			e.pit_timer -= delta
 			if e.pit_timer <= 0.0:
-				e.tyres = TyreState.new(e.next_compound, 0.4)
+				e.tyres = _new_tyres(e.next_compound, 0.4)
 				e.compounds_used.append(e.next_compound)
 				e.pit_stops += 1
 				e.car.locked = false
@@ -313,7 +421,7 @@ func toggle_pit(e: RaceEntry) -> void:
 ## Before the start this changes the fitted tyres; during the race it picks the next set.
 func select_tyre(e: RaceEntry, compound: int) -> void:
 	if state == State.GRID or state == State.COUNTDOWN:
-		e.tyres = TyreState.new(compound, 0.5)
+		e.tyres = _new_tyres(compound, 0.5)
 		e.compounds_used = [compound]
 	else:
 		e.next_compound = compound
@@ -358,11 +466,16 @@ func reset_to_track(e: RaceEntry) -> void:
 		pos = e.pit_path[i]
 		dir = (e.pit_path[i + 1] - e.pit_path[i]).normalized()
 	else:
-		pos = track.samples[e.last_idx]
-		dir = track.tangent_at(e.last_idx)
+		# Put the car on the centre line a little BEHIND where it stopped, facing the right way, with some speed.
+		var n := track.samples.size()
+		var back_i := (e.last_idx - 6 + n) % n
+		pos = track.samples[back_i]
+		dir = track.tangent_at(back_i)
 		e.pit_state = RaceEntry.Pit.NONE            # an aborted pit entry is retried next lap
 	e.car.global_transform = Transform3D(Car.facing(dir), pos + Vector3(0, 0.8, 0))
 	e.car.reset_dynamics()
+	e.car.linear_velocity = dir * 12.0
+	e.last_idx = track.nearest_index_near(pos, e.last_idx)
 
 
 func is_racing() -> bool:

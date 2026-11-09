@@ -19,11 +19,14 @@ func _ready() -> void:
 	cam.far = 2500.0
 	add_child(cam)
 	cam.current = true
+	mode = clampi(Game.camera_mode, 0, NAMES.size() - 1)       # remembered from the last race
 	_apply_mode()
 
 
 func cycle() -> void:
 	mode = (mode + 1) % NAMES.size()
+	Game.camera_mode = mode
+	Game.save_prefs()
 	_apply_mode()
 
 

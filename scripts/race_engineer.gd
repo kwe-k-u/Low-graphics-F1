@@ -17,6 +17,18 @@ var messages: Array[Dictionary] = []    # {text, born, urgency}
 var plan := {}                          # {next, pit_lap, note, stops}
 var card_until := 0.0                   # strategy card visible until this time (s)
 
+var auto_call := true                   # the principal calls the stop (off in Team Principal mode: that is you)
+var tele: Telemetry
+var principal := {}                     # staff member calling the strategy
+var strategy := {}                      # the driver's pre-race plan if the team accepted it: {pit_lap}
+var tp_orders := 0                      # pit calls the principal made
+var tp_followed := 0                    # ...that the driver actually followed
+var _tp_pending := false
+var _tp_stint_called := false
+var _tp_offset := 0
+var _tp_rng := RandomNumberGenerator.new()
+var _tip_given := false
+
 var _prev_state := -1
 var _prev_lap := -1
 var _prev_wet := 0.0
@@ -47,10 +59,47 @@ func _ready() -> void:
 	set_physics_process(false)
 
 
+func _on_penalty(e: RaceEntry, secs: float, points: int, reason: String) -> void:
+	if not e.is_player:
+		return
+	var pts := (" and %d licence point%s" % [points, "" if points == 1 else "s"]) if points > 0 else ""
+	say("Stewards: %d second time penalty%s for %s. Keep it clean." % [int(secs), pts, reason], 2)
+
+
+func _on_warning(e: RaceEntry, text: String) -> void:
+	if e.is_player:
+		say("%s. Another and it's a five second penalty." % text, 1)
+
+
 func start() -> void:
 	set_physics_process(true)
+	_tp_rng.seed = hash(String(principal.get("name", "tp"))) + int(Time.get_ticks_msec() / 1000)
+	_roll_tp_offset()
+	if not race.penalty_given.is_connected(_on_penalty):
+		race.penalty_given.connect(_on_penalty)
+		race.steward_warning.connect(_on_warning)
 	_prev_wet = weather.wetness
 	_recompute_plan()
+
+
+## A weaker principal misjudges the stop window by a lap or two (judgment 100 = never off).
+func _roll_tp_offset() -> void:
+	var judg := float(principal.get("judg", 50))
+	_tp_offset = int(round(_tp_rng.randfn(0.0, (1.0 - judg / 100.0) * 2.2)))
+
+
+## The principal calls the stop when the planned lap arrives; the driver can still cancel it with [P].
+func _watch_tp_call(p: RaceEntry) -> void:
+	if not auto_call or race.state != RaceManager.State.RACING or p.finished or p.pit_state != RaceEntry.Pit.NONE or p.pit_request or _tp_stint_called:
+		return
+	var pit_lap: int = int(plan.get("pit_lap", -1))
+	var lap_now := maxi(p.lap_count, 0) + 1
+	if pit_lap > 0 and lap_now >= pit_lap and lap_now < race.laps + 1:
+		_tp_stint_called = true
+		_tp_pending = true
+		tp_orders += 1
+		race.request_pit(p, int(plan.get("next", p.next_compound)))
+		say("%s: Box this lap for %s tyres. That's the call." % [principal.get("name", "Principal"), TyreState.compound_name(p.next_compound)], 2)
 
 
 func _can(key: String, gap: float) -> bool:
@@ -72,6 +121,7 @@ func _physics_process(delta: float) -> void:
 	if _gap_clock >= 0.5:
 		_gap_clock = 0.0
 		_watch_gaps(p)
+		_watch_tp_call(p)
 	_watch_track_limits(p, delta)
 
 
@@ -90,7 +140,7 @@ func _watch_state(p: RaceEntry) -> void:
 		RaceManager.State.RACING:
 			say("Lights out and away we go!", 1)
 		RaceManager.State.FINISHED:
-			var pen := " Penalty applied: +%ds for the compound rule." % int(p.penalty) if p.penalty > 0.0 else ""
+			var pen := " Time penalties total +%ds." % int(p.penalty) if p.penalty > 0.0 else ""
 			say("Chequered flag! You finish P%d.%s" % [p.position, pen], 1)
 
 
@@ -160,15 +210,26 @@ func _watch_pit(p: RaceEntry) -> void:
 	if p.pit_request != _prev_pit_request:
 		_prev_pit_request = p.pit_request
 		if p.pit_request:
-			say("Copy, we'll fit %s tyres. Box next lap." % TyreState.compound_name(p.next_compound), 1)
+			if not _tp_pending:
+				say("Copy, we'll fit %s tyres. Box this lap." % TyreState.compound_name(p.next_compound), 1)
 		elif p.pit_state == RaceEntry.Pit.NONE:
-			say("Stay out, stay out. Pit cancelled.", 0)
+			if _tp_pending:
+				_tp_pending = false
+				say("You're ignoring the call? Your choice. Stay out.", 1)
+			else:
+				say("Stay out, stay out. Pit cancelled.", 0)
 	if p.pit_state != _prev_pit_state:
 		match p.pit_state:
 			RaceEntry.Pit.APPROACH:
 				say("Box box! Pit limiter, 80 km/h. We have control of the car.", 2)
 			RaceEntry.Pit.SERVICE:
 				_service_start = _now()
+				if _tp_pending:
+					_tp_pending = false
+					tp_followed += 1
+				_tp_stint_called = false
+				_roll_tp_offset()
+				_give_setup_tip()
 			RaceEntry.Pit.EXITING:
 				say("%s tyres on. Stationary %.1f seconds. Go go go!" % [TyreState.compound_name(p.tyres.compound), _now() - _service_start], 1)
 			RaceEntry.Pit.NONE:
@@ -176,6 +237,18 @@ func _watch_pit(p: RaceEntry) -> void:
 					_recompute_plan()
 					say("You're out. Watch the traffic into turn one. %s" % _plan_sentence(), 0)
 		_prev_pit_state = p.pit_state
+
+
+## In the pits the engineer comments on how the car has been behaving so far (once per stop).
+func _give_setup_tip() -> void:
+	if tele == null or tele.time < 25.0:
+		return
+	var rep := Advice.engineer_report(tele, Game.staff_for("engineer"), Game.setup, int(tele.time * 10.0))
+	var items: Array = rep["items"]
+	if items.is_empty():
+		say("Engineer: the balance looks good from the data. Keep going.", 0)
+	else:
+		say("Engineer: " + String(items[0]["text"]) + " (set-up menu: Tab)", 1)
 
 
 func _watch_gaps(p: RaceEntry) -> void:
@@ -271,6 +344,14 @@ func _recompute_plan() -> void:
 		note = "Tyres won't make the flag: pit around lap %d." % pit_lap
 	else:
 		note = "Rules satisfied and the tyres will last: no more stops."
+	if pit_lap > 0 and wet < 0.3 and cur != TyreState.Compound.WET:
+		if strategy.has("pit_lap") and p.pit_stops == 0:            # the driver's agreed plan
+			pit_lap = clampi(int(strategy["pit_lap"]), 1, maxi(race.laps - 1, 1))
+			note = "As agreed before the race: pit around lap %d for %s." % [pit_lap, TyreState.compound_name(next)]
+		else:                                                         # the principal's own read, with his/her errors
+			pit_lap = clampi(pit_lap + _tp_offset, 1, maxi(race.laps - 1, 1))
+			var rx := RegEx.create_from_string("around lap \\d+")
+			note = rx.sub(note, "around lap %d" % pit_lap)
 	plan = {"next": next, "pit_lap": pit_lap, "note": note, "wear_rate": wear_rate, "to_cliff": to_cliff}
 	# Keep the pit-stop selection in step with the plan unless the player already asked for a set.
 	if not p.pit_request and pit_lap > 0:

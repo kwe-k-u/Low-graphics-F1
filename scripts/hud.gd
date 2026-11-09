@@ -15,6 +15,10 @@ var tyres := TyrePanel.new()
 var radio := RadioPanel.new()
 var card := StrategyCard.new()
 var lights := StartLights.new()
+var debrief := DebriefPanel.new()
+var tp_panel := TpPanel.new()
+var pit_alert := PitAlert.new()
+var rear := RearRadar.new()
 var results := ResultsPanel.new()
 var help := HelpPanel.new()
 var toast_label := Label.new()
@@ -47,6 +51,12 @@ func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraR
 	results.race = race
 	help.race = race
 
+	pit_alert.race = race
+	pit_alert.track = track
+	pit_alert.engineer = engineer
+	rear.race = race
+	_place(pit_alert, 0.5, 0.0, -PitAlert.W * 0.5, 190, PitAlert.W, PitAlert.H)
+	_place(rear, 0.5, 1.0, -RearRadar.W * 0.5, -(Dash.H + 10 + RearRadar.H + 6), RearRadar.W, RearRadar.H)
 	_place(tower, 0.0, 0.0, 14, 14, TimingTower.W, 250)
 	_place(overview, 1.0, 0.0, -(OverviewMap.W + 14), 14, OverviewMap.W, OverviewMap.H)
 	_place(local_map, 1.0, 1.0, -(LocalMap.W + 14), -(LocalMap.HEAD_H + LocalMap.MAP_H + 14), LocalMap.W, LocalMap.HEAD_H + LocalMap.MAP_H)
@@ -57,6 +67,12 @@ func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraR
 	_place(lights, 0.5, 0.0, -StartLights.W * 0.5, 14, StartLights.W, StartLights.H)
 	_place(results, 0.5, 0.5, -ResultsPanel.W * 0.5, -230, ResultsPanel.W, 420)
 	_place(help, 0.5, 0.5, -HelpPanel.W * 0.5, -HelpPanel.H * 0.5, HelpPanel.W, HelpPanel.H)
+	debrief.race = race
+	tp_panel.race = race
+	tp_panel.engineer = engineer
+	tp_panel.visible = false
+	_place(tp_panel, 0.0, 0.0, 14, 272, TpPanel.W, TpPanel.H)
+	_place(debrief, 0.5, 0.5, -DebriefPanel.W * 0.5, -DebriefPanel.H * 0.5, DebriefPanel.W, DebriefPanel.H)
 
 	toast_label.add_theme_font_size_override("font_size", 18)
 	toast_label.add_theme_color_override("font_color", UiStyle.YELLOW)

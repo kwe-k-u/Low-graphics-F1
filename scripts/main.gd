@@ -15,7 +15,11 @@ var bot: HumanBot
 var pause: PauseMenu
 var setup_menu: SetupMenu
 var career_mode := false
+var practice_mode := false
+var tp_mode := false
+var tele: Telemetry
 var _recorded := false
+var _debriefed := false
 var bot_limit := 400.0
 
 var selftest := false
@@ -68,6 +72,8 @@ func _ready() -> void:
 		_shots = [{"name": prefix + "chase", "rt": 9.0, "cam": 0}, {"name": prefix + "tv", "rt": 15.0, "cam": 4}]
 	var cfg: Dictionary = Game.pending
 	career_mode = cfg.get("mode", "") == "career"
+	practice_mode = cfg.get("mode", "") == "practice"
+	tp_mode = cfg.get("mode", "") == "tp"
 
 	track = Track.new()
 	track.circuit_idx = int(cfg.get("circuit", 0))
@@ -97,7 +103,8 @@ func _ready() -> void:
 	race.weather = weather
 	race.verbose = selftest
 	race.player_ai = selftest
-	race.solo = "--solo" in args
+	race.solo = "--solo" in args or practice_mode
+	race.strategy = cfg.get("strategy", {})
 	race.laps = int(cfg.get("laps", 5))
 	race.grid.assign(cfg.get("grid", []))
 	race.setup = Game.setup
@@ -116,10 +123,24 @@ func _ready() -> void:
 	line.weather = weather
 	add_child(line)
 
+	var cue := SlipstreamCue.new()
+	cue.race = race
+	add_child(cue)
+	_build_pit_arch()
+
+	tele = Telemetry.new()
+	tele.race = race
+	tele.track = track
+	tele.line = line
+	add_child(tele)
+
 	engineer = RaceEngineer.new()
 	engineer.race = race
 	engineer.track = track
 	engineer.weather = weather
+	engineer.tele = tele
+	engineer.principal = Game.staff_for("principal")
+	engineer.strategy = cfg.get("strategy", {})
 	add_child(engineer)
 
 	hud = Hud.new()
@@ -146,6 +167,13 @@ func _ready() -> void:
 	add_child(setup_menu)
 	setup_menu.changed.connect(func() -> void: race.player.car.apply_setup(Game.setup))
 	setup_menu.closed.connect(func() -> void: if pause.open_from_setup: pause.show_menu())
+	if tp_mode:
+		engineer.auto_call = false
+		hud.tp_panel.visible = true
+		line.visible = false
+		rig.mode = CameraRig.Mode.TV
+		rig._apply_mode()
+		hud.results.extra_line = ""
 	engineer.start()
 	_apply_quality(quality)
 	if "--bot" in args:   # keyboard-style test driver (see human_bot.gd)
@@ -186,7 +214,7 @@ func _setup_input() -> void:
 		"steer_left": [KEY_A, KEY_LEFT], "steer_right": [KEY_D, KEY_RIGHT],
 		"camera": [KEY_C], "weather": [KEY_E], "reset": [KEY_R], "restart": [KEY_ENTER, KEY_KP_ENTER],
 		"pit": [KEY_P], "tyre_next": [KEY_T], "strategy": [KEY_G], "help": [KEY_H], "mute": [KEY_M],
-		"quality": [KEY_F2], "line": [KEY_L], "setup": [KEY_TAB], "bias_down": [KEY_BRACKETLEFT], "bias_up": [KEY_BRACKETRIGHT],
+		"quality": [KEY_F2], "line": [KEY_L], "setup": [KEY_TAB], "debrief": [KEY_V], "switch_car": [KEY_X], "pace_up": [KEY_UP], "pace_down": [KEY_DOWN], "apply_advice": [KEY_N], "bias_down": [KEY_BRACKETLEFT], "bias_up": [KEY_BRACKETRIGHT],
 		"tyre_0": [KEY_1], "tyre_1": [KEY_2], "tyre_2": [KEY_3], "tyre_3": [KEY_4],
 	}
 	for action: String in keys:
@@ -221,6 +249,63 @@ func _button(action: String, button: JoyButton) -> void:
 	InputMap.action_add_event(action, ev)
 
 
+## A glowing orange "PIT" gantry over the road at the pit-lane entry so it's easy to spot from a distance.
+func _build_pit_arch() -> void:
+	var i := track.pit_entry_index()
+	var c := track.samples[i]
+	var r := track.right_at(i)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.45, 0.05)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.4, 0.05)
+	mat.emission_energy_multiplier = 1.6
+	var half := Track.WIDTH * 0.5 + 1.0
+	var basis := Car.facing(track.tangent_at(i))
+	for s in [-1.0, 1.0]:
+		var post := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.5, 7.0, 0.5)
+		post.mesh = bm
+		post.material_override = mat
+		post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		post.position = c + r * s * half + Vector3(0, 3.5, 0)
+		add_child(post)
+	var bar := MeshInstance3D.new()
+	var bm2 := BoxMesh.new()
+	bm2.size = Vector3(half * 2.0, 1.4, 0.4)
+	bar.mesh = bm2
+	bar.material_override = mat
+	bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bar.transform = Transform3D(basis, c + Vector3(0, 7.2, 0))
+	add_child(bar)
+	var lbl := Label3D.new()
+	lbl.text = "PIT"
+	lbl.font_size = 220
+	lbl.pixel_size = 0.012
+	lbl.modulate = Color(0.1, 0.05, 0.0)
+	lbl.double_sided = true
+	lbl.no_depth_test = false
+	lbl.transform = Transform3D(Car.facing(-track.tangent_at(i)), c + Vector3(0, 7.2, 0) - track.tangent_at(i) * 0.25)
+	add_child(lbl)
+
+
+func _switch_car() -> void:
+	var mates: Array[RaceEntry] = []
+	for e in race.entries:
+		if e.tp_team:
+			mates.append(e)
+	if mates.size() < 2:
+		return
+	var nxt: RaceEntry = mates[(mates.find(race.player) + 1) % mates.size()]
+	race.player.is_player = false
+	race.player = nxt
+	nxt.is_player = true
+	rig.car = nxt.car
+	rig._apply_mode()
+	weather.follow = nxt.car
+	hud.toast("Watching %s" % nxt.name)
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("camera"):
 		rig.cycle()
@@ -229,7 +314,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("reset"):
 		race.reset_to_track(race.player)
 	elif event.is_action_pressed("restart"):
-		if career_mode:
+		if practice_mode:
+			if race.state == RaceManager.State.FINISHED:
+				Game.to_menu()
+		elif career_mode:
 			if _recorded:
 				Game.to_menu()
 		else:
@@ -241,6 +329,25 @@ func _unhandled_input(event: InputEvent) -> void:
 		Game.setup.adjust("brake_bias", -1 if event.is_action_pressed("bias_down") else 1)
 		race.player.car.apply_setup(Game.setup)
 		hud.toast("Brake bias %.1f%% front" % Game.setup.get_value("brake_bias"))
+	elif tp_mode and event.is_action_pressed("switch_car"):
+		_switch_car()
+	elif tp_mode and (event.is_action_pressed("pace_up") or event.is_action_pressed("pace_down")):
+		var ai := race.player.ai
+		var pi := 1 if ai.pace < 0.98 or ai.pace > 1.02 else 1
+		pi = 0 if ai.pace < 0.98 else (2 if ai.pace > 1.02 else 1)
+		pi = clampi(pi + (1 if event.is_action_pressed("pace_up") else -1), 0, 2)
+		ai.pace = TpMode.PACE_VALUES[pi]
+		hud.toast("%s: %s" % [race.player.name, TpMode.PACE_NAMES[pi]])
+	elif event.is_action_pressed("debrief"):
+		hud.debrief.toggle()
+	elif event.is_action_pressed("apply_advice"):
+		if hud.debrief.visible and not hud.debrief.applied:
+			for it in hud.debrief.engineer_report.get("items", []):
+				Game.setup.adjust(String(it["key"]), int(it["steps"]))
+			Game.setup.save()
+			race.player.car.apply_setup(Game.setup)
+			hud.debrief.applied = true
+			hud.toast("Engineer's changes saved to your set-up")
 	elif event.is_action_pressed("pit"):
 		race.toggle_pit(race.player)
 	elif event.is_action_pressed("tyre_next"):
@@ -276,16 +383,35 @@ func _physics_process(_delta: float) -> void:
 		car.brake_in = Input.get_action_strength("brake")
 		car.steer_in = Input.get_axis("steer_left", "steer_right")
 
+	if tp_mode and selftest:                           # test hook: stand-in principal calls one stop per car
+		for e in race.entries:
+			if e.tp_team and e.lap_count >= 1 and not e.pit_request and e.pit_stops == 0 and e.pit_state == RaceEntry.Pit.NONE:
+				race.request_pit(e, TyreState.Compound.HARD)
 	if storm_at > 0.0 and race.race_time > storm_at:  # test hook: sudden storm
 		storm_at = -1.0
 		weather.apply(WeatherSystem.Type.STORM)
 		print("[weather] storm at %.0fs" % race.race_time)
+	if race.state == RaceManager.State.FINISHED and not _debriefed:
+		_debriefed = true
+		var seed_v := int(tele.time * 10.0) + race.player.position
+		if tp_mode:
+			hud.results.extra_line = "Your team: %d championship points" % TpMode.team_points(race.order)
+		hud.debrief.engineer_report = Advice.engineer_report(tele, Game.staff_for("engineer"), Game.setup, seed_v)
+		hud.debrief.coach_report = Advice.coach_report(tele, Game.staff_for("coach"), seed_v + 7)
+	if practice_mode and not _recorded and race.state == RaceManager.State.FINISHED:
+		_recorded = true
+		var bonus := Game.career.apply_practice(maxi(race.player.lap_count, 0))
+		Game.career.save()
+		hud.toast("Practice complete: +%.1f%% grip for the race. Press V for the debrief, ENTER to leave." % (bonus * 100.0), 6.0)
 	if career_mode and not _recorded and race.state == RaceManager.State.FINISHED:
 		_recorded = true
 		var order: Array[Dictionary] = []
 		for e in race.order:
 			order.append({"name": e.name, "finished": e.finished, "is_player": e.is_player})
-		Game.record_career_race(order)
+		var pl := race.player
+		Game.record_career_race(order, {"best_lap": pl.best_lap, "penalty_s": pl.penalty, "licence_lost": pl.licence_points_lost,
+			"tp_orders": engineer.tp_orders, "tp_followed": engineer.tp_followed, "laps": race.laps,
+			"circuit": int(Game.pending.get("circuit", 0)), "stops": pl.pit_stops})
 		hud.results.summary = Game.last_result
 		if selftest:
 			var c := Game.career

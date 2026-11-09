@@ -6,7 +6,7 @@ extends Node
 
 const GRIP_FRACTION := 0.78  # share of the tyres' grip the AI plans to use at skill 1 (real peak is ~1.0; margin for slides)
 const A_BRAKE := 14.0    # braking deceleration the AI plans for (m/s^2)
-const A_BRAKE_PIT := 8.0 # planned deceleration when slowing for the pit limiter
+const A_BRAKE_PIT := 10.0 # planned deceleration when slowing for the pit limiter
 const WHEELBASE := 3.0
 const DYNAMIC_STEER_GAIN := 0.00012
 const LOOKAHEAD_SAMPLES := 70
@@ -16,6 +16,7 @@ var track: Track
 var entry: RaceEntry
 var race: RaceManager
 var skill := 0.95        # 0..1 scales how hard the AI pushes
+var pace := 1.0          # team-principal instruction: 0.95 conserve .. 1.0 standard .. 1.04 push
 var lane := 0.0          # preferred lateral offset in metres (+ right)
 
 var _avoid := 0.0
@@ -94,7 +95,7 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 	# --- Speed profile: slow enough for every corner we can still brake for.
 	# Cornering speed from the car's real grip: v^2 * kappa = mu * g * (1 + downforce / weight).
 	var wet_margin := 1.0 - 0.3 * race.weather.wetness          # slides are harder to catch in the wet
-	var mu := Car.MU0 * car.grip * skill * GRIP_FRACTION * wet_margin
+	var mu := Car.MU0 * car.grip * skill * pace * GRIP_FRACTION * wet_margin
 	var aero := mu * car.downforce_k / Car.MASS
 	var target_speed := Car.TOP_SPEED
 	for j in LOOKAHEAD_SAMPLES:

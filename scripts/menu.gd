@@ -35,6 +35,9 @@ func _ready() -> void:
 	add_child(_setup_menu)
 	# Test hooks start a race directly (the project's main scene is this menu).
 	var args := OS.get_cmdline_user_args()
+	if "--tp-test" in args:
+		Game.start_tp_race.call_deferred(1, 0, 0, 6)
+		return
 	if "--career-test" in args:
 		Game.career = Career.new_game("Test Driver", Career.starting_offers()[0])
 		Game.in_career_flow = true
@@ -42,7 +45,7 @@ func _ready() -> void:
 		return
 	for a in args:
 		if a in ["--selftest", "--bot", "--solo", "--storm", "--bench", "--ai-debug"] or a.begins_with("--shots=") or a.begins_with("--circuit=") or a.begins_with("--storm-at="):
-			Game.start_quick_race.call_deferred(-1, 5)
+			Game.start_quick_race.call_deferred(-1, 0)
 			return
 	if Game.in_career_flow and Game.career != null:
 		_route_career()
@@ -187,6 +190,7 @@ func _show_main() -> void:
 			_route_career())
 	var nb := _btn(col, "New career", _show_new_career)
 	_btn(col, "Quick race", _show_quick)
+	_btn(col, "Team Principal mode", _show_tp)
 	_btn(col, "Car setup", func() -> void: _setup_menu.show_menu(Game.setup))
 	_btn(col, "Quit", func() -> void: get_tree().quit())
 	_focus(first if first != null else nb)
@@ -227,18 +231,68 @@ func _show_quick() -> void:
 	col.add_child(weather)
 	_label(col, "Race length", 15, UiStyle.DIM)
 	var laps := OptionButton.new()
-	for n in ["3 laps", "5 laps", "8 laps"]:
+	for n in ["Rookie  -  short race", "Racer  -  half the real distance", "Tournament  -  full real distance"]:
 		laps.add_item(n)
-	laps.select(1)
+	laps.select(Game.lap_level)
 	laps.custom_minimum_size = Vector2(0, 42)
 	col.add_child(laps)
 	var go := _btn(col, "Start race", func() -> void:
 		var w := weather.selected - 1                       # -1 random -> pick below
 		if w < 0:
 			w = [0, 0, 1, 2, 3][randi() % 5]
-		Game.start_quick_race(w, [3, 5, 8][laps.selected], circuit.selected))
+		Game.start_quick_race(w, laps.selected, circuit.selected))
 	_btn(col, "Car setup", func() -> void: _setup_menu.show_menu(Game.setup))
 	_btn(col, "Back", _show_main)
+	_focus(go)
+
+
+func _show_tp() -> void:
+	var v := _screen("TEAM PRINCIPAL", "Run a Formula 1 team from the pit wall: two AI drivers, you make the calls - tyres, stops and pace.")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 28)
+	v.add_child(row)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 12)
+	col.custom_minimum_size = Vector2(460, 0)
+	row.add_child(col)
+	var preview := CircuitPreview.new()
+	preview.custom_minimum_size = Vector2(380, 360)
+	row.add_child(preview)
+	var reals := Circuits.real_indices()
+	_label(col, "Your team", 15, UiStyle.DIM)
+	var team := OptionButton.new()
+	for t in SeriesData.TEAMS[2]:
+		team.add_item(t[0])
+	team.custom_minimum_size = Vector2(0, 42)
+	col.add_child(team)
+	_label(col, "Circuit", 15, UiStyle.DIM)
+	var circuit := OptionButton.new()
+	for i in reals:
+		circuit.add_item(Circuits.get_circuit(i)["name"])
+	circuit.custom_minimum_size = Vector2(0, 42)
+	col.add_child(circuit)
+	preview.circuit_idx = reals[0]
+	circuit.item_selected.connect(func(i: int) -> void: preview.circuit_idx = reals[i])
+	_label(col, "Weather", 15, UiStyle.DIM)
+	var weather := OptionButton.new()
+	for n in ["Random", "Clear", "Overcast", "Rain", "Storm"]:
+		weather.add_item(n)
+	weather.custom_minimum_size = Vector2(0, 42)
+	col.add_child(weather)
+	_label(col, "Race length", 15, UiStyle.DIM)
+	var laps := OptionButton.new()
+	for n in ["Rookie  -  short race", "Racer  -  half the real distance", "Tournament  -  full real distance"]:
+		laps.add_item(n)
+	laps.select(Game.lap_level)
+	laps.custom_minimum_size = Vector2(0, 42)
+	col.add_child(laps)
+	var go := _btn(col, "Go to the pit wall", func() -> void:
+		var w := weather.selected - 1
+		if w < 0:
+			w = [0, 0, 1, 2, 3][randi() % 5]
+		Game.start_tp_race(team.selected, w, laps.selected, reals[circuit.selected]))
+	_btn(col, "Back", _show_main)
+	_label(v, "In the race: [X] switch car   [P] call the stop   [T] choose tyres   [Up] push   [Down] conserve   [C] camera", 14, UiStyle.DIM)
 	_focus(go)
 
 
@@ -310,45 +364,199 @@ func _show_hub() -> void:
 	_row(d, "Reputation", "%.0f / 100" % c.reputation)
 	d.add_child(UiTheme.make_bar(c.reputation / 100.0, UiStyle.PURPLE, 280))
 	_row(d, "Money", "$%s" % Career.fmt_money(c.money), UiStyle.YELLOW)
+	_row(d, "Team credits", Career.fmt_money(c.credits), UiStyle.GREEN)
+	_row(d, "Licence", "%d / 12 points" % c.licence, UiStyle.TEXT if c.licence > 4 else UiStyle.RED)
+	var tm := c.teammate()
+	if not tm.is_empty():
+		_row(d, "Team-mate", "%s  (%d pts)" % [tm["driver"], int(c.points.get(tm["driver"], 0))])
 	_row(d, "Contract", "$%s / season, %d yr left" % [Career.fmt_money(c.contract["salary"]), c.contract["years_left"]])
 	if not c.history.is_empty():
 		_label(d, "CAREER SO FAR", 13, UiStyle.ACCENT)
 		for h in c.history.slice(maxi(c.history.size() - 3, 0)):
 			_label(d, "S%d %s: P%d (%d pts)" % [h["season"], h["series"], h["pos"], h["points"]], 14, UiStyle.DIM)
 
-	# --- next race
+	# --- this week
 	var mid := VBoxContainer.new()
 	mid.add_theme_constant_override("separation", 12)
 	cols.add_child(mid)
-	var r := _card(mid, "NEXT RACE  -  ROUND %d / %d" % [c.round_idx + 1, s["rounds"]], 420)
+	var r := _card(mid, "WEEK %d OF %d  -  %s" % [c.week_number(), c.weeks_total(), c.step_name().to_upper()], 420)
 	_label(r, c.venue(), 28)
-	_label(r, "%s  |  %d laps" % [s["name"], Circuits.laps_for(c.circuit_for_round(), int(s["laps"]))], 15, UiStyle.DIM)
+	_label(r, "Round %d / %d   |   %s   |   %d laps" % [c.round_idx + 1, s["rounds"], s["name"],
+		Circuits.laps_for(c.circuit_for_round(), int(s["laps"]), Game.lap_level)], 15, UiStyle.DIM)
 	_row(r, "Forecast", WEATHER_NAMES[c.weather_for_round()])
-	_row(r, "Expected", "P%d on pace" % c.expected_position())
+	_row(r, "Expected", "P%d  (car + driver form)" % c.expected_position())
 	_row(r, "Championship", "P%d, %d pts" % [c.player_standing(), c.points.get(c.driver_name, 0)])
-	var go := _btn(mid, "RACE WEEKEND", func() -> void:
-		Game.start_career_race(), 0.0)
-	go.custom_minimum_size = Vector2(0, 56)
-	_btn(mid, "Car setup  (brakes, wings, gearing...)", func() -> void: _setup_menu.show_menu(Game.setup))
-	var tr := _btn(mid, "Simulator training  -  $%s  (+rating)" % Career.fmt_money(c.training_cost()), func() -> void:
-		if c.train():
+	var plan := "Development week: spend team credits on the car, train, hire staff."
+	if c.week_step == 1:
+		plan = "Practice week: a free session with your engineer improves the car for the race."
+	elif c.week_step == 2:
+		plan = "Race week: agree the strategy with the team, then race."
+	_label(r, plan, 14, UiStyle.YELLOW)
+	var first_btn: Button = null
+	if c.week_step == 0:
+		first_btn = _btn(mid, "Garage: upgrade the car  (%s credits)" % Career.fmt_money(c.credits), _show_garage)
+		var tr := _btn(mid, "Simulator training  -  $%s  (+rating)" % Career.fmt_money(c.training_cost()), func() -> void:
+			if c.train():
+				c.save()
+				_say("Training complete: rating %.1f" % c.rating)
+				_show_hub()
+			else:
+				_say("Not available (already trained this round, or not enough money)."), 0.0, not c.can_train())
+		tr.tooltip_text = "One session per development week."
+		_btn(mid, "Staff office: hire engineer, coach, principal", _show_staff)
+		_btn(mid, "Next week  >", func() -> void:
+			c.advance_week()
 			c.save()
-			_say("Training complete: rating %.1f" % c.rating)
-			_show_hub()
-		else:
-			_say("Not available (already trained this round, or not enough money)."), 0.0, not c.can_train())
-	tr.tooltip_text = "One session per round."
-	_btn(mid, "Main menu", _show_main)
-	_focus(go)
+			_show_hub())
+	elif c.week_step == 1:
+		var done := c.practiced_round == c.round_idx + c.season * 100
+		first_btn = _btn(mid, "Free practice  (4 laps, alone on track)" if not done else "Practice done  (bonus +%.1f%% grip)" % (c.practice_bonus * 100.0),
+			func() -> void: Game.start_practice(), 0.0, done)
+		_btn(mid, "Staff office", _show_staff)
+		_btn(mid, "Next week  >", func() -> void:
+			c.advance_week()
+			c.save()
+			_show_hub())
+	else:
+		_btn(mid, "Strategy meeting  (%s)" % ("agreed" if not c.strategy.is_empty() else "not held"), _show_strategy)
+		var go := _btn(mid, "RACE", func() -> void: Game.start_career_race(), 0.0)
+		go.custom_minimum_size = Vector2(0, 56)
+		first_btn = go
+	_btn(mid, "Car setup  (brakes, wings, gearing...)", func() -> void: _setup_menu.show_menu(Game.setup))
+	var sub := HBoxContainer.new()
+	sub.add_theme_constant_override("separation", 8)
+	mid.add_child(sub)
+	_btn(sub, "Race history", _show_history, 160)
+	var lvl_btn := _btn(sub, "Length: %s" % Game.LAP_LEVELS[Game.lap_level], func() -> void:
+		Game.lap_level = (Game.lap_level + 1) % 3
+		Game.save_prefs()
+		_show_hub(), 160)
+	lvl_btn.tooltip_text = "Rookie: short races. Racer: half the real number of laps. Tournament: the full real-life distance."
+	_btn(sub, "Main menu", _show_main, 160)
+	_focus(first_btn)
 
 	# --- standings
 	var st := _card(cols, "CHAMPIONSHIP", 330)
 	_standings(st, c.standings_table())
+	if c.per_team() > 1:
+		var ct := _card(cols, "CONSTRUCTORS", 280)
+		_standings(ct, c.team_table())
 
 	# --- news
 	var n := _card(v, "NEWS", 0.0)
 	for line in c.news.slice(0, 3):
 		_label(n, line, 14, UiStyle.DIM)
+
+
+func _show_garage() -> void:
+	var c := Game.career
+	var v := _screen("GARAGE  -  %s" % c.contract["team"], "Team credits come from your results and from following the team principal's calls.")
+	_label(v, "Team credits: %s     Expected finish: P%d" % [Career.fmt_money(c.credits), c.expected_position()], 20, UiStyle.YELLOW)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	v.add_child(row)
+	for kind in Career.UPGRADES:
+		var k: String = kind
+		var card := _card(row, "UPGRADE", 300)
+		_label(card, Career.UPGRADES[k], 20)
+		var lvl := int(c.upgrades[k])
+		card.add_child(UiTheme.make_bar(float(lvl) / Career.MAX_UPGRADE, UiStyle.GREEN, 260))
+		_row(card, "Level", "%d / %d   (+%.1f%%)" % [lvl, Career.MAX_UPGRADE, lvl * 1.2])
+		var cost := c.upgrade_cost(k)
+		_btn(card, "Fit next level  -  %s credits" % Career.fmt_money(cost), func() -> void:
+			if c.buy_upgrade(k):
+				c.save()
+				_show_garage()
+			else:
+				_say("Only in a development week, with enough credits."), 0.0, not c.can_upgrade(k))
+	_label(v, "Upgrades make the whole team's cars quicker. Your expected finish also depends on your rating (%.0f) and recent form." % c.rating, 14, UiStyle.DIM)
+	var back := _btn(v, "Back", _show_hub, 160)
+	_focus(back)
+
+
+func _show_staff() -> void:
+	var c := Game.career
+	var v := _screen("STAFF OFFICE", "Your money: $%s   |   E = experience, J = judgment. Wages are paid race by race." % Career.fmt_money(c.money))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	v.add_child(row)
+	for role in Staff.ROLES:
+		var rl: String = role
+		var card := _card(row, String(Staff.ROLE_TITLES[rl]).to_upper(), 372)
+		var cur: Dictionary = c.staff.get(rl, Staff.default_member(rl))
+		_label(card, "%s  E %s  J %s  $%s/yr" % [cur["name"], Staff.stars(float(cur["exp"])), Staff.stars(float(cur["judg"])), Career.fmt_money(int(cur["salary"]))], 14, UiStyle.YELLOW)
+		var blurb := _label(card, String(Staff.ROLE_BLURB[rl]), 12, UiStyle.DIM)
+		blurb.autowrap_mode = TextServer.AUTOWRAP_WORD
+		blurb.custom_minimum_size = Vector2(340, 0)
+		for m in Staff.pool(rl, c.season, c.series_idx):
+			var cand: Dictionary = m
+			var same: bool = c.staff.has(rl) and c.staff[rl]["name"] == cand["name"]
+			var b := _btn(card, "%s  E %s  J %s  $%s" % [cand["name"], Staff.stars(float(cand["exp"])), Staff.stars(float(cand["judg"])), Career.fmt_money(int(cand["salary"]))],
+				func() -> void:
+					if c.hire(rl, cand):
+						c.save()
+						_show_staff(), 0.0, same or int(cand["salary"]) > c.money * 6)
+			b.tooltip_text = "Experience %d, judgment %d" % [cand["exp"], cand["judg"]]
+		if c.staff.has(rl):
+			_btn(card, "Release (back to the free default)", func() -> void:
+				c.release(rl)
+				c.save()
+				_show_staff())
+	var back := _btn(v, "Back", _show_hub, 160)
+	_focus(back)
+
+
+func _show_history() -> void:
+	var c := Game.career
+	var t := c.totals()
+	var v := _screen("RACE HISTORY  -  %s" % c.driver_name, "%d races  |  %d wins  |  %d podiums  |  %d points  |  best finish %s  |  licence points %d / 12" % [
+		t["races"], t["wins"], t["podiums"], t["points"], ("P%d" % t["best"]) if t["best"] > 0 else "-", c.licence])
+	var card := _card(v, "LAST RACES", 900)
+	if c.race_log.is_empty():
+		_label(card, "No races yet.", 16, UiStyle.DIM)
+	for r in c.race_log.slice(maxi(c.race_log.size() - 14, 0)):
+		var line := "S%d %s R%d  %s  -  P%d of %d  %s  %d pts" % [r["season"], r["series"], r["round"], r["venue"], r["pos"], r["of"],
+			("best " + UiStyle.fmt_time(float(r["best_lap"]))) if float(r["best_lap"]) > 0.0 else "-", r["pts"]]
+		if float(r["penalty_s"]) > 0.0:
+			line += "   +%ds pen" % int(r["penalty_s"])
+		_label(card, line, 15, UiStyle.YELLOW if int(r["pos"]) == 1 else UiStyle.TEXT)
+	var back := _btn(v, "Back", _show_hub, 160)
+	_focus(back)
+
+
+func _show_strategy() -> void:
+	var c := Game.career
+	var laps := Circuits.laps_for(c.circuit_for_round(), int(c.series()["laps"]), Game.lap_level)
+	var tp: Dictionary = c.staff.get("principal", Staff.default_member("principal"))
+	var v := _screen("STRATEGY MEETING", "%s at %s, %d laps. Principal: %s." % [c.series()["short"], c.venue(), laps, tp["name"]])
+	var chance := c.strategy_influence()
+	_label(v, "Your say in team decisions: %d%%  (reputation %.0f, role %s)" % [int(chance * 100.0), c.reputation, c.contract["role"]], 18, UiStyle.YELLOW)
+	_label(v, "A lead driver with a strong reputation usually gets their way; a new driver often does not.", 14, UiStyle.DIM)
+	_label(v, "Starting tyre", 15, UiStyle.DIM)
+	var tyre := OptionButton.new()
+	for i in TyreState.DATA.size():
+		tyre.add_item(TyreState.compound_name(i))
+	tyre.select(TyreState.Compound.MEDIUM)
+	tyre.custom_minimum_size = Vector2(300, 42)
+	v.add_child(tyre)
+	_label(v, "Pit stop on lap", 15, UiStyle.DIM)
+	var lap_pick := SpinBox.new()
+	lap_pick.min_value = 1
+	lap_pick.max_value = maxi(laps - 1, 1)
+	lap_pick.value = maxi(laps / 2, 1)
+	lap_pick.custom_minimum_size = Vector2(300, 42)
+	v.add_child(lap_pick)
+	var msg := _label(v, "", 18, UiStyle.TEXT)
+	if not c.strategy.is_empty():
+		msg.text = "Agreed: start on %s%s." % [TyreState.compound_name(int(c.strategy["start"])),
+			(", pit around lap %d" % int(c.strategy["pit_lap"])) if c.strategy.has("pit_lap") else " (the team's plan)"]
+	var propose := _btn(v, "Propose this strategy", func() -> void:
+		var res := c.propose_strategy(tyre.selected, int(lap_pick.value))
+		msg.text = String(res["message"])
+		msg.add_theme_color_override("font_color", UiStyle.GREEN if res["accepted"] else UiStyle.RED)
+		c.save())
+	_btn(v, "Back", _show_hub, 160)
+	_focus(propose)
 
 
 # ---------------------------------------------------------------- season summary, offers, negotiation
@@ -542,6 +750,22 @@ func _demo_shots(dir: String) -> void:
 	_fake_race(c, rng)
 	_show_hub()
 	await _snap(dir, "m4_hub")
+	c.credits = 30000
+	_show_garage()
+	await _snap(dir, "m4b_garage")
+	c.money = 90000
+	_show_staff()
+	await _snap(dir, "m4c_staff")
+	c.week_step = 2
+	_show_strategy()
+	await _snap(dir, "m4d_strategy")
+	_show_history()
+	await _snap(dir, "m4e_history")
+	_show_tp()
+	await _snap(dir, "m4f_tp")
+	c.week_step = 0
+	_show_hub()
+	await _snap(dir, "m4g_hub_dev")
 	_fake_race(c, rng)
 	_fake_race(c, rng)
 	c.reputation = 55.0

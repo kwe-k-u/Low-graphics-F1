@@ -7,6 +7,7 @@ const ROW_H := 30.0
 
 var race: RaceManager
 var career := false
+var extra_line := ""          # e.g. the team result in Team Principal mode
 var summary := {}            # career: result of the race just recorded
 
 
@@ -29,7 +30,7 @@ func _draw() -> void:
 		UiStyle.text(self, "CHEQUERED FLAG", Vector2(W * 0.5, 28), 22, UiStyle.TEXT, HORIZONTAL_ALIGNMENT_CENTER, 340)
 		UiStyle.text(self, "P%d" % p.position, Vector2(W * 0.5, 54), 22, UiStyle.YELLOW, HORIZONTAL_ALIGNMENT_CENTER, 340)
 		return
-	var h := 92.0 + race.order.size() * ROW_H + (26.0 if career else 0.0)
+	var h := 92.0 + race.order.size() * ROW_H + (26.0 if (career or extra_line != "") else 0.0)
 	UiStyle.panel(self, Rect2(0, 0, W, h), Color(0.04, 0.05, 0.07, 0.94), 14, UiStyle.ACCENT, 2)
 	UiStyle.text(self, "CLASSIFICATION", Vector2(24, 36), 24)
 	UiStyle.text(self, "POS   DRIVER", Vector2(24, 62), 11, UiStyle.DIM)
@@ -60,4 +61,6 @@ func _draw() -> void:
 		var line := "You: P%d (expected P%d)    +%d championship points    prize + salary $%s" % [
 			summary["pos"], summary["expected"], summary["points"], Career.fmt_money(int(summary["prize"]) + int(summary["pay"]))]
 		UiStyle.text(self, line, Vector2(W * 0.5, h - 40), 14, UiStyle.GREEN, HORIZONTAL_ALIGNMENT_CENTER, W)
-	UiStyle.text(self, "Press ENTER to continue" if career else "Press ENTER to race again", Vector2(W * 0.5, h - 14), 14, UiStyle.YELLOW, HORIZONTAL_ALIGNMENT_CENTER, W)
+	if extra_line != "":
+		UiStyle.text(self, extra_line, Vector2(W * 0.5, h - 40), 14, UiStyle.GREEN, HORIZONTAL_ALIGNMENT_CENTER, W)
+	UiStyle.text(self, ("ENTER: continue" if career else "ENTER: race again") + "      V: engineer and coach debrief", Vector2(W * 0.5, h - 14), 14, UiStyle.YELLOW, HORIZONTAL_ALIGNMENT_CENTER, W)

@@ -120,3 +120,21 @@ copy <godot install>\Godot_v4.7.2-stable_win64.exe dist\ApexAcademy\ApexAcademy.
 ```
 Godot runs the `.pck` that sits next to an exe of the same name. For a smaller, release-only exe install the official export
 templates (Editor > Manage Export Templates) and use the "Windows Desktop" preset in `export_presets.cfg`.
+
+
+## Staff, advice and the race weekend (v0.5)
+- **Staff** (`career/staff.gd`): Team Principal (strategy, calls the stop and auto-requests the pit on the planned lap), Race Engineer
+  (set-up advice from `telemetry.gd` via `advice.gd`; [V] debrief after a race, [N] applies it, a tip on the radio in the pits) and
+  Driver Coach (corner-by-corner notes). Each has EXPERIENCE (how many findings / how detailed) and JUDGMENT (how often right; a poor
+  principal misjudges the stop window by a lap or two). Hired in the Staff office with money; wages are paid per race.
+- **Calendar**: every round is three weeks - Development (garage upgrades with team credits, training, hiring), Practice (a free solo
+  session; the engineer's quality sets a small grip bonus for the race), Race (strategy meeting, then the race).
+- **Team credits** come from the team's points (both cars) plus a bonus for following the principal's pit calls; spent on engine / aero /
+  chassis upgrades (+1.2% each level). Expected finish = car (with upgrades) + driver (rating + recent form).
+- **Strategy meeting**: the driver proposes a start tyre and pit lap; acceptance chance grows with reputation, role (lead driver) and rating.
+- **Stewards**: three track-limit strikes = +5 s; rear-ending a car = +5 s and 2 licence points. The engineer announces them.
+- **Race length levels**: Rookie (short), Racer (half the real laps), Tournament (full real laps); tyre wear scales with race length.
+- **Circuits**: five real-world outlines (Monza, Silverstone, Spa, Interlagos, Albert Park) at roughly half scale, simplified from memory, not
+  surveyed data. F3 races the fictional tracks; F2 / F1 race the real ones. F2 and F1 run 5 teams x 2 drivers (10 cars).
+- **Driving aids**: live-coloured racing line (red brake / yellow lift / green throttle for the car's current speed), pit alert banner and
+  glowing PIT gantry, slipstream strip behind the car ahead + drag cut, rear-approach pointer, camera remembered between races.

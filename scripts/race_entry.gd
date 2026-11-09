@@ -9,6 +9,7 @@ var car: Car
 var ai: AiDriver            # drives AI cars, and any car while it is in the pit sequence
 var is_player := false
 var manual := false         # a human steers this car outside the pit sequence
+var tp_team := false        # Team Principal mode: this car belongs to the human principal (pit calls are theirs)
 var box := 0                # pit box / grid slot
 
 var total := 0              # progress in track samples; negative on the grid
@@ -37,6 +38,21 @@ var ai_pit_wear := 0.6      # AI: pits for mandatory change once wear passes thi
 var ai_wet_threshold := 0.5 # AI: switches to wets once wetness passes this
 var ai_reaction := 5.0      # AI: seconds it takes to call a tyre change after the weather turns
 var react_t := 0.0
+
+# Slipstream: 0..1 how much of the car ahead's wake we are sitting in, and who we are following.
+var tow := 0.0
+var tow_target: RaceEntry
+var tow_dist := 999.0
+
+# Stewards
+var penalties: Array[Dictionary] = []   # {secs, points, reason}
+var licence_points_lost := 0
+var limit_strikes := 0
+var _offtrack_run := 0.0
+var _contact_cd := 0.0
+
+# Handling telemetry (the player's car; read by the engineer and the coach)
+var tele := {}
 
 # Diagnostics
 var offtrack_time := 0.0

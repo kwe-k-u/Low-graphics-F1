@@ -59,6 +59,9 @@ func _draw() -> void:
 			elif car.slip > 1.6 and car.speed_kmh() > 40.0:
 				warn = "SLIDING"
 				warn_col = UiStyle.RED
+			elif p.tow > 0.05:
+				warn = "SLIPSTREAM  -%d%% DRAG" % int(p.tow * 32.0)
+				warn_col = Color(0.5, 0.9, 1.0)
 	if warn != "":
 		var w := UiStyle.text_size(warn, 15).x + 28.0
 		UiStyle.panel(self, Rect2((W - w) * 0.5, 0, w, 22), Color(warn_col.r * 0.3, warn_col.g * 0.3, warn_col.b * 0.3, 0.92), 5, warn_col, 1)
