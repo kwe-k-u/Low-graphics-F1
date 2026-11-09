@@ -66,6 +66,21 @@ func _on_penalty(e: RaceEntry, secs: float, points: int, reason: String) -> void
 	say("Stewards: %d second time penalty%s for %s. Keep it clean." % [int(secs), pts, reason], 2)
 
 
+func _on_failed(e: RaceEntry, _kind: String, text: String) -> void:
+	if e.tp_team or e.is_player:
+		say("%s." % text, 2)
+
+
+func _on_damaged(e: RaceEntry, text: String) -> void:
+	if e.tp_team or e.is_player:
+		say("%s. Box for a new nose when you can." % text, 1)
+
+
+func _on_order(e: RaceEntry, text: String, obeyed: bool) -> void:
+	if e.tp_team:
+		say(text, 1 if obeyed else 2)
+
+
 func _on_clash(a: RaceEntry, _b: RaceEntry, text: String) -> void:
 	if a.tp_team:
 		say("%s! Sort it out - this is costing us." % text, 2)
@@ -84,6 +99,9 @@ func start() -> void:
 		race.penalty_given.connect(_on_penalty)
 		race.steward_warning.connect(_on_warning)
 		race.team_clash.connect(_on_clash)
+		race.car_failed.connect(_on_failed)
+		race.car_damaged.connect(_on_damaged)
+		race.order_result.connect(_on_order)
 	_prev_wet = weather.wetness
 	_recompute_plan()
 

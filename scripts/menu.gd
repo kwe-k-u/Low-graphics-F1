@@ -823,6 +823,12 @@ func _demo_shots(dir: String) -> void:
 	await _snap(dir, "g4_drivers")
 	_show_mgr_negotiation(2, 0)
 	await _snap(dir, "g4b_negotiation")
+	mg.run_qualifying([2, 1])
+	_show_mgr_quali()
+	await _snap(dir, "g4c_quali")
+	mg.sign_sponsor(0)
+	_show_mgr_sponsors()
+	await _snap(dir, "g4d_sponsors")
 	_show_mgr_staff()
 	await _snap(dir, "g5_staff")
 	for k in 3:
@@ -985,7 +991,7 @@ func _show_mgr_hub() -> void:
 		Game.save_prefs())
 	c2.add_child(lap)
 	var ready := m.seats_filled()
-	var go := _btn(c2, "Race weekend - take the pit wall", func() -> void: Game.start_manager_race(), 0, not ready)
+	var go := _btn(c2, "Race weekend: qualifying and race", func() -> void: _show_mgr_quali(), 0, not ready)
 	_btn(c2, "Simulate the race", func() -> void:
 		var res := m.record_race(m.sim_race())
 		m.save()
@@ -1008,6 +1014,7 @@ func _show_mgr_hub() -> void:
 	_btn(bar, "Research", _show_mgr_garage)
 	_btn(bar, "Drivers", _show_mgr_drivers)
 	_btn(bar, "Staff", _show_mgr_staff)
+	_btn(bar, "Sponsors", _show_mgr_sponsors)
 	_btn(bar, "Standings", _show_mgr_standings)
 	_btn(bar, "History", _show_mgr_history)
 	_btn(bar, "Main menu", func() -> void:
@@ -1347,3 +1354,91 @@ func _show_mgr_negotiation(pool_idx: int, seat: int) -> void:
 		_btn(buttons, "Back", _show_mgr_drivers)
 		propose.call_deferred("grab_focus")
 	show_buttons.call({})
+
+
+
+func _show_mgr_quali() -> void:
+	var m := Game.manager
+	var v := _screen("QUALIFYING  -  %s" % m.venue().to_upper(), "Choose how each of your drivers attacks the lap. A push lap is quicker but a mistake costs far more, and rain makes everything wilder.")
+	var wet := m.weather_for_round() >= 2
+	_label(v, "Round %d   |   forecast: %s" % [m.round_idx + 1, "RAIN - expect mistakes" if wet else "dry"], 17, UiStyle.YELLOW if wet else UiStyle.DIM)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 24)
+	v.add_child(row)
+	var left := _card(row, "YOUR RUN PLANS", 420, Color(m.team()["color"]))
+	var picks: Array[OptionButton] = []
+	for seat in 2:
+		var d: Dictionary = m.team()["drivers"][seat]
+		_label(left, "%s  (skill %d)" % [d["name"], int(float(d["skill"]) * 100.0)], 16)
+		var ob := OptionButton.new()
+		for n in ManagerCareer.QUALI_PLANS:
+			ob.add_item(n)
+		ob.select(1)
+		ob.custom_minimum_size = Vector2(0, 40)
+		left.add_child(ob)
+		picks.append(ob)
+	var done := not m.quali_grid.is_empty()
+	var go: Button = null
+	var right := _card(row, "GRID" if done else "RESULT", 520)
+	if done:
+		for i in m.quali_result.size():
+			var q: Dictionary = m.quali_result[i]
+			var h := HBoxContainer.new()
+			h.add_theme_constant_override("separation", 8)
+			right.add_child(h)
+			var pos := _label(h, str(i + 1), 15, UiStyle.DIM)
+			pos.custom_minimum_size = Vector2(22, 0)
+			_color_chip(h, String(q["color"]), 18)
+			var nm := _label(h, String(q["name"]), 15, UiStyle.YELLOW if q["mine"] else UiStyle.TEXT)
+			nm.custom_minimum_size = Vector2(170, 0)
+			var gap := float(q["time"]) - float(m.quali_result[0]["time"])
+			_label(h, "%.3f" % float(q["time"]) if i == 0 else "+%.3f" % gap, 15, UiStyle.TEXT)
+			if String(q["note"]) != "":
+				_label(h, "  " + String(q["note"]), 13, UiStyle.RED)
+		go = _btn(v, "Go racing from the grid", func() -> void: Game.start_manager_race(), 360)
+	else:
+		_label(right, "Qualifying has not been run yet.", 15, UiStyle.DIM)
+		go = _btn(v, "Run qualifying", func() -> void:
+			m.run_qualifying([picks[0].selected, picks[1].selected])
+			m.save()
+			_show_mgr_quali(), 360)
+		_btn(v, "Skip qualifying (grid by car pace)", func() -> void: Game.start_manager_race(), 360)
+	_btn(v, "Back", _show_mgr_hub, 200)
+	_focus(go)
+
+
+func _show_mgr_sponsors() -> void:
+	var m := Game.manager
+	var v := _screen("SPONSORS  -  %s" % m.team()["name"], "Each deal pays every race and a bonus at season end if the goal is met. Miss it and you pay part back and the board frowns.")
+	_label(v, "Budget: $%s     Slots: %d of %d used     Sponsor income per race: $%s" % [ManagerCareer.fmt(m.money), m.sponsors.size(), m.sponsor_slots(), ManagerCareer.fmt(m.sponsor_income_per_race())], 17, UiStyle.YELLOW)
+	_mgr_msg = _label(v, "", 16, UiStyle.GREEN)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	v.add_child(row)
+	var a := _card(row, "SIGNED", 560)
+	if m.sponsors.is_empty():
+		_label(a, "No sponsors yet.", 15, UiStyle.DIM)
+	for d in m.sponsors:
+		var ok := m.sponsor_met(d)
+		_label(a, "%s  -  $%s/race, bonus $%s" % [d["name"], ManagerCareer.fmt(int(d["pay"])), ManagerCareer.fmt(int(d["bonus"]))], 16)
+		var prog := "now P%d" % m.sponsor_value(d) if d["kind"] == "rank" else "%d / %d" % [m.sponsor_value(d), int(d["goal"])]
+		if d["kind"] == "beat":
+			prog = "ahead now" if ok else "behind now"
+		_label(a, "      %s   (%s)" % [d["text"], prog], 13, UiStyle.GREEN if ok else UiStyle.YELLOW)
+	var b := _card(row, "OFFERS THIS SEASON", 560)
+	for i in m.sponsor_offers.size():
+		var d: Dictionary = m.sponsor_offers[i]
+		var tag := ["comfortable", "fair", "ambitious"][int(d["diff"])] as String
+		_label(b, "%s  -  $%s/race, bonus $%s  (%s)" % [d["name"], ManagerCareer.fmt(int(d["pay"])), ManagerCareer.fmt(int(d["bonus"])), tag], 15)
+		_label(b, "      " + String(d["text"]), 13, UiStyle.DIM)
+		var idx := i
+		var sb := _btn(b, "Sign  (+$%s now)" % ManagerCareer.fmt(int(d["pay"]) * 2), func() -> void:
+			var e := m.sign_sponsor(idx)
+			if e == "":
+				m.save()
+				_show_mgr_sponsors()
+			else:
+				_mgr_flash(e), 0, m.sponsors.size() >= m.sponsor_slots())
+		sb.custom_minimum_size.y = 30.0
+	var back := _btn(v, "Back", _show_mgr_hub, 200)
+	_focus(back)

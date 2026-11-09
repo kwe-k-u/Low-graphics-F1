@@ -71,7 +71,7 @@ func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraR
 	tp_panel.race = race
 	tp_panel.engineer = engineer
 	tp_panel.visible = false
-	_place(tp_panel, 0.0, 0.0, 14, 272, TpPanel.W, TpPanel.H)
+	_place(tp_panel, 1.0, 0.0, -(TpPanel.W + 14), 166, TpPanel.W, TpPanel.H)
 	_place(debrief, 0.5, 0.5, -DebriefPanel.W * 0.5, -DebriefPanel.H * 0.5, DebriefPanel.W, DebriefPanel.H)
 
 	toast_label.add_theme_font_size_override("font_size", 18)

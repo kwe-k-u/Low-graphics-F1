@@ -18,6 +18,7 @@ var career_mode := false
 var practice_mode := false
 var tp_mode := false
 var manager_mode := false
+var _fail_done: Array[bool] = [false, false, false, false]
 var tele: Telemetry
 var _recorded := false
 var _debriefed := false
@@ -216,7 +217,7 @@ func _setup_input() -> void:
 		"steer_left": [KEY_A, KEY_LEFT], "steer_right": [KEY_D, KEY_RIGHT],
 		"camera": [KEY_C], "weather": [KEY_E], "reset": [KEY_R], "restart": [KEY_ENTER, KEY_KP_ENTER],
 		"pit": [KEY_P], "tyre_next": [KEY_T], "strategy": [KEY_G], "help": [KEY_H], "mute": [KEY_M],
-		"quality": [KEY_F2], "line": [KEY_L], "setup": [KEY_TAB], "debrief": [KEY_V], "switch_car": [KEY_X], "pace_up": [KEY_UP], "pace_down": [KEY_DOWN], "apply_advice": [KEY_N], "bias_down": [KEY_BRACKETLEFT], "bias_up": [KEY_BRACKETRIGHT],
+		"quality": [KEY_F2], "line": [KEY_L], "setup": [KEY_TAB], "debrief": [KEY_V], "switch_car": [KEY_X], "order_hold": [KEY_O], "order_swap": [KEY_K], "order_free": [KEY_I], "pace_up": [KEY_UP], "pace_down": [KEY_DOWN], "apply_advice": [KEY_N], "bias_down": [KEY_BRACKETLEFT], "bias_up": [KEY_BRACKETRIGHT],
 		"tyre_0": [KEY_1], "tyre_1": [KEY_2], "tyre_2": [KEY_3], "tyre_3": [KEY_4],
 	}
 	for action: String in keys:
@@ -299,6 +300,8 @@ func _switch_car() -> void:
 	if mates.size() < 2:
 		return
 	var nxt: RaceEntry = mates[(mates.find(race.player) + 1) % mates.size()]
+	if nxt.retired:
+		return
 	race.player.is_player = false
 	race.player = nxt
 	nxt.is_player = true
@@ -333,6 +336,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		hud.toast("Brake bias %.1f%% front" % Game.setup.get_value("brake_bias"))
 	elif tp_mode and event.is_action_pressed("switch_car"):
 		_switch_car()
+	elif tp_mode and (event.is_action_pressed("order_hold") or event.is_action_pressed("order_swap") or event.is_action_pressed("order_free")):
+		race.team_order(race.player, "hold" if event.is_action_pressed("order_hold") else ("swap" if event.is_action_pressed("order_swap") else "free"))
 	elif tp_mode and (event.is_action_pressed("pace_up") or event.is_action_pressed("pace_down")):
 		var ai := race.player.ai
 		var pi := 1 if ai.pace < 0.98 or ai.pace > 1.02 else 1
@@ -385,6 +390,23 @@ func _physics_process(_delta: float) -> void:
 		car.brake_in = Input.get_action_strength("brake")
 		car.steer_in = Input.get_axis("steer_left", "steer_right")
 
+	if tp_mode and race.player.retired:                 # the selected car is out: watch the other one
+		_switch_car()
+	if manager_mode and selftest and "--fail-test" in OS.get_cmdline_user_args():   # test hook: failures, damage and team orders
+		if race.race_time > 20.0 and not _fail_done[0]:
+			_fail_done[0] = true
+			race.team_order(race.player, "hold")
+		if race.race_time > 35.0 and not _fail_done[1]:
+			_fail_done[1] = true
+			for e in race.entries:
+				if e.tp_team and e != race.player:
+					race.force_failure(e, "puncture")
+		if race.race_time > 55.0 and not _fail_done[2]:
+			_fail_done[2] = true
+			race.team_order(race.player, "swap")
+		if race.race_time > 75.0 and not _fail_done[3]:
+			_fail_done[3] = true
+			race.force_failure(race.player, "engine")
 	if tp_mode and selftest:                           # test hook: stand-in principal calls one stop per car
 		for e in race.entries:
 			if e.tp_team and e.lap_count >= 1 and not e.pit_request and e.pit_stops == 0 and e.pit_state == RaceEntry.Pit.NONE:
@@ -410,7 +432,15 @@ func _physics_process(_delta: float) -> void:
 		var morder: Array[Dictionary] = []
 		for e in race.order:
 			morder.append({"name": e.name, "finished": e.finished})
-		Game.record_manager_race(morder)
+		var ex := {"orders_given": 0, "orders_obeyed": 0, "orders_refused": 0, "failures": 0}
+		for e in race.entries:
+			if e.tp_team:
+				ex["orders_given"] += e.orders_given
+				ex["orders_obeyed"] += e.orders_obeyed
+				ex["orders_refused"] += e.orders_refused
+				if e.failure == "engine" or e.failure == "gearbox":
+					ex["failures"] += 1
+		Game.record_manager_race(morder, ex)
 		var mr := Game.last_mgr_result
 		hud.results.extra_line = "Your team: %d points   |   P%d of %d teams   |   %s" % [int(mr.get("points", 0)), int(mr.get("team_rank", 0)), Game.manager.teams.size(), "ENTER: back to the office"]
 		if selftest:

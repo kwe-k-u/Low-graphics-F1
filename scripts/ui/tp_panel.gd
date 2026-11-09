@@ -4,7 +4,7 @@ extends Control
 ## with the selected car highlighted and the controls listed underneath.
 
 const W := 330.0
-const H := 250.0
+const H := 262.0
 
 var race: RaceManager
 var engineer: RaceEngineer
@@ -52,7 +52,29 @@ func _draw() -> void:
 			_:
 				if e.pit_request:
 					status = "BOX CALLED - %s" % TyreState.compound_letter(e.next_compound); col = UiStyle.PURPLE
+		if e.retired:
+			status = "OUT: %s" % String(e.failure).to_upper()
+			col = UiStyle.RED
 		UiStyle.text(self, status, Vector2(W - 18, y + 54), 12, col, HORIZONTAL_ALIGNMENT_RIGHT)
+		var health := ""
+		if e.damage > 0.01:
+			health = "DAMAGE %d%%" % int(e.damage * 100.0)
+		if e.failure == "gearbox" and not e.retired:
+			health = ("GEARBOX  " + health).strip_edges()
+		if health != "":
+			UiStyle.text(self, health, Vector2(W - 18, y + 72), 11, UiStyle.RED, HORIZONTAL_ALIGNMENT_RIGHT)
 		UiStyle.text(self, "stops %d   best %s" % [e.pit_stops, UiStyle.fmt_time(e.best_lap)], Vector2(20, y + 72), 11, UiStyle.DIM)
 		y += 84.0
-	UiStyle.text(self, "[X] switch car   [P] box   [T] tyres   [Up] push   [Down] conserve", Vector2(14, H - 8), 10, UiStyle.DIM)
+	var sel := race.player
+	var orders := "ORDERS: free race"
+	var ocol := UiStyle.DIM
+	if sel.hold_order:
+		orders = "ORDERS: HOLD POSITION"
+		ocol = UiStyle.YELLOW
+	for e in race.entries:
+		if e.tp_team and e.let_by != null:
+			orders = "ORDERS: %s LETS %s THROUGH" % [String(e.name).get_slice(" ", 0).to_upper(), String(e.let_by.name).get_slice(" ", 0).to_upper()]
+			ocol = UiStyle.YELLOW
+	UiStyle.text(self, orders, Vector2(14, H - 26), 12, ocol)
+	UiStyle.text(self, "[X] car  [P] box  [T] tyres  [Up] push  [Down] save", Vector2(14, H - 12), 10, UiStyle.DIM)
+	UiStyle.text(self, "[O] hold  [K] swap  [I] free", Vector2(W - 14, H - 26), 10, UiStyle.DIM, HORIZONTAL_ALIGNMENT_RIGHT)

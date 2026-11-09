@@ -18,7 +18,7 @@ func _init() -> void:
 
 
 func _process(_delta: float) -> void:
-	visible = race != null and race.player.finished
+	visible = race != null and (race.player.finished or race.state == RaceManager.State.FINISHED)
 	if visible:
 		queue_redraw()
 

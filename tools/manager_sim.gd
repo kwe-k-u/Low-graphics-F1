@@ -20,6 +20,10 @@ func _manage(m: ManagerCareer, style: String) -> void:
 				best = 0
 			if m.sign_driver(best, seat) != "":
 				m.team()["drivers"][seat] = m.pool.pop_at(best)
+	if style == "balanced" or style == "spender":
+		for i in range(0, m.sponsor_offers.size()):
+			if m.sponsors.size() < m.sponsor_slots() and (style == "spender" or int(m.sponsor_offers[i]["diff"]) <= 1):
+				m.sign_sponsor(i)
 	if style == "idle" or style == "reckless":
 		return
 	var reserve := 0.15 if style == "balanced" else 0.0
@@ -142,6 +146,8 @@ func _init() -> void:
 				total += 1
 	print("== F1 constructors' titles by original car slot (best..worst), %d seasons: %s" % [total, wins])
 	_negotiation_check()
+	_quali_check()
+	_sponsor_check()
 	m_save_check()
 	quit()
 
@@ -188,3 +194,70 @@ func _negotiation_check() -> void:
 	var signed: Dictionary = m.team()["drivers"][0]
 	var ok: bool = signed["name"] == name and int(signed["wage"]) == int(res["wage"]) and int(signed["years"]) == int(res["years"])
 	print("   signed contract equals the agreed deal: %s; fee paid $%s; mismatches: %d" % [ok, ManagerCareer.fmt(before - m.money), bad])
+
+
+func _quali_check() -> void:
+	print("== qualifying: average grid slot by strength rank (F1, 40 weekends), and run plans for a mid-field car")
+	var slot := [0.0, 0.0, 0.0, 0.0, 0.0]
+	var poles := [0, 0, 0, 0, 0]
+	var n := 40
+	for sd in n:
+		var m := ManagerCareer.new_game("Q", 2, 2, 300 + sd)
+		var order: Array[int] = []
+		for i in 5:
+			order.append(i)
+		order.sort_custom(func(a: int, b: int) -> bool: return m.strength(m.teams[a]) > m.strength(m.teams[b]))
+		var rows := m.run_qualifying([1, 1])
+		for pos in rows.size():
+			var ti := m.team_index(rows[pos]["team"])
+			slot[order.find(ti)] += float(pos + 1) / 2.0
+		poles[order.find(m.team_index(rows[0]["team"]))] += 1
+	print("   avg slot by strength rank 1..5: %s   pole by rank: %s" % [slot.map(func(x: float) -> String: return "%.1f" % (x / n)), poles])
+	for wet in [false]:
+		for plan in 3:
+			var times: Array[float] = []
+			var mist := 0
+			for sd in 300:
+				var m := ManagerCareer.new_game("Q", 2, 2, 700 + sd)
+				m.round_idx = 5 if wet else 0
+				var rows := m.run_qualifying([plan, plan])
+				for q in rows:
+					if q["mine"] and q["note"] == "":
+						times.append(float(q["time"]))
+					elif q["mine"]:
+						mist += 1
+						times.append(float(q["time"]))
+			var mean := _avg(times)
+			var sq := 0.0
+			for x in times:
+				sq += (x - mean) * (x - mean)
+			print("   %s %-18s mean %.3f s  sd %.3f  mistakes %d%%" % ["wet" if wet else "dry", ManagerCareer.QUALI_PLANS[plan], mean, sqrt(sq / times.size()), int(100.0 * mist / times.size())])
+
+
+func _sponsor_check() -> void:
+	print("== sponsors: goal success rate by difficulty (balanced play, F2 mid team, 30 seeds x 6 seasons)")
+	var met := [0, 0, 0]
+	var tot := [0, 0, 0]
+	var net := 0.0
+	var bykind := {}
+	for sd in SEEDS:
+		var m := ManagerCareer.new_game("S", 1, 2, 2000 + sd)
+		var guard := 0
+		while m.history.size() < SEASONS and guard < 300:
+			guard += 1
+			if m.phase == "season_end" or m.phase == "offers":
+				if m.phase == "offers":
+					m.take_offer(m.offers[0])
+				else:
+					m.start_next_season()
+				continue
+			_manage(m, "spender")
+			m.record_race(m.sim_race())
+		for e in m.sponsor_log:
+			tot[e["diff"]] += 1
+			var key := "%s/%d" % [e["kind"], e["diff"]]
+			bykind[key] = [int(bykind.get(key, [0, 0])[0]) + (1 if e["met"] else 0), int(bykind.get(key, [0, 0])[1]) + 1]
+			if e["met"]:
+				met[e["diff"]] += 1
+	print("   by kind/difficulty (met, total): ", bykind)
+	print("   comfortable %d/%d, fair %d/%d, ambitious %d/%d" % [met[0], tot[0], met[1], tot[1], met[2], tot[2]])

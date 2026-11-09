@@ -15,6 +15,18 @@ var chem := 100.0           # teammate chemistry 0..100 (below 50 the pair fight
 var team_name := ""
 var fight_cd := 0.0
 var fighting := false
+var damage := 0.0           # 0..1 wing/floor damage: costs grip until repaired in the pits
+var retired := false        # mechanical failure: the car has stopped for good
+var failure := ""           # "engine" | "gearbox" | "puncture"
+var reliability := 0.0      # failure-rate multiplier (0 = never fails, 1 = a typical car)
+var ego := 50.0
+var teamwork := 50.0
+var hold_order := false     # team order: do not attack the teammate
+var let_by: RaceEntry = null  # team order: let this teammate through
+var let_by_t := 0.0
+var orders_given := 0
+var orders_obeyed := 0
+var orders_refused := 0
 var tp_team := false        # Team Principal mode: this car belongs to the human principal (pit calls are theirs)
 var box := 0                # pit box / grid slot
 
@@ -66,7 +78,7 @@ var resets := 0
 
 
 func in_pit_sequence() -> bool:
-	return pit_state != Pit.NONE
+	return pit_state != Pit.NONE or retired
 
 
 ## Dry races need two different dry compounds; using wets also satisfies the rule.

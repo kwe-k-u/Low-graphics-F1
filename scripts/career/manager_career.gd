@@ -34,8 +34,18 @@ var phase := "hub"                  # "hub" | "season_end" | "offers"
 var offers: Array[Dictionary] = []
 var sacked := false
 var seed_v := 1
+var quali_grid: Array = []                  # driver names in grid order once qualifying has been run this round
+var quali_result: Array = []                # [{name, team, time, mine, note}]
+var sponsors: Array = []                    # signed deals
+var sponsor_offers: Array = []              # deals on the table this season
+var season_stats := {"podiums": 0, "wins": 0}
+var sponsor_log: Array = []                 # settled deals {diff, kind, met} (for balance tools)
 
 const SACK_AT := 18.0
+const QUALI_PLANS: Array[String] = ["Safe lap", "Balanced", "Push to the limit"]
+const QUALI_BONUS: Array[float] = [0.0, 0.015, 0.05]
+const QUALI_NOISE: Array[float] = [0.025, 0.05, 0.09]
+const QUALI_MISTAKE: Array[float] = [0.0, 0.05, 0.22]
 
 
 # ---------------------------------------------------------------- economy
@@ -149,8 +159,10 @@ func _new_season_setup() -> void:
 		# The board remembers: expectations follow the team's standing and last result, not just today's strength.
 		expect = int(round((float(base_rank(player_team)) + float(history[history.size() - 1]["rank"])) / 2.0))
 	objective = clampi(expect - ambition, 1, teams.size())
+	season_stats = {"podiums": 0, "wins": 0}
 	phase = "hub"
 	_update_principal()
+	_gen_sponsor_offers()
 
 
 func _update_principal() -> void:
@@ -167,6 +179,14 @@ func dev_levels(t: Dictionary) -> int:
 
 
 ## Development levels are derived from the finished research nodes (kept in t["dev"] for quick reads).
+## Failure-rate multiplier of a team's cars (1 = typical): better cars and the reliability programme help, so does a good engineer.
+func reliability(t: Dictionary) -> float:
+	var f := (1.25 - 0.5 * float(t["base"])) * ResearchTree.rel_mult(t["research"])
+	if is_mine(t):
+		f *= 1.0 - 0.25 * engineer_quality()
+	return f
+
+
 func sync_dev(t: Dictionary) -> void:
 	t["dev"] = {"engine": ResearchTree.levels(t["research"], "engine"), "aero": ResearchTree.levels(t["research"], "aero"),
 		"chassis": ResearchTree.levels(t["research"], "chassis")}
@@ -188,6 +208,7 @@ func chemistry_of(a: Dictionary, b: Dictionary, t: Dictionary) -> float:
 		v += 8.0                                   # a clear number one settles who gets priority
 	v += minf(float(t.get("together", 0)), 3.0) * 4.0
 	v += ResearchTree.chem_bonus(t["research"])
+	v -= 3.0 * float(t.get("tension", 0))                 # ignored team orders leave a mark
 	if is_mine(t) and staff.has("coach"):
 		v += 10.0 * Staff.quality(staff["coach"])
 	return clampf(v, 0.0, 100.0)
@@ -317,12 +338,14 @@ func grid_specs() -> Array[Dictionary]:
 			var skill := float(d["skill"])
 			specs.append({"name": d["name"], "color": Color(String(t["color"])), "is_player": mine and seat == 0, "team": t["name"],
 				"tp": mine, "ai_controlled": mine, "ai_skill": 0.86 + 0.12 * skill, "chem": chemistry(t),
-				"pit_mult": ResearchTree.pit_mult(t["research"]), "wear_mult": ResearchTree.wear_mult(t["research"]),
+				"reliability": reliability(t), "ego": float(d["ego"]), "teamwork": float(d["team"]), "pit_mult": ResearchTree.pit_mult(t["research"]), "wear_mult": ResearchTree.wear_mult(t["research"]),
 				"power": float(s["power"]) * (0.92 + 0.16 * qn) * (1.0 + DEV_STEP * int(dev["engine"])),
 				"grip": float(s["grip"]) * (0.97 + 0.06 * qn) * (1.0 + DEV_STEP * int(dev["chassis"])),
 				"downforce": float(s["downforce"]) * (0.95 + 0.10 * qn) * (1.0 + DEV_STEP * int(dev["aero"])),
 				"pace": strength(t) * 100.0 + (skill - avg_skill(t)) * 40.0 + r.randf_range(-4.0, 4.0)})
 	specs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["pace"] > b["pace"])
+	if not quali_grid.is_empty():
+		specs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return quali_grid.find(a["name"]) < quali_grid.find(b["name"]))
 	return specs
 
 
@@ -343,7 +366,7 @@ func sim_race() -> Array[Dictionary]:
 				continue
 			var sev := clampf((50.0 - chemistry(t)) / 50.0, 0.0, 1.0)
 			var perf := car_rating(t) * CAR_W + float(d["skill"]) * SKILL_W + r.randfn(0.0, 0.10) - 0.04 * sev
-			scored.append({"name": d["name"], "finished": r.randf() > 0.05 + 0.10 * sev, "perf": perf})
+			scored.append({"name": d["name"], "finished": r.randf() > 0.045 * reliability(t) + 0.10 * sev, "perf": perf})
 	scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a["finished"] != b["finished"]:
 			return a["finished"]
@@ -370,7 +393,7 @@ func sponsor_income() -> int:
 
 
 ## order = [{name, finished}] best first. Awards points, pays the bills, moves the board and advances the calendar.
-func record_race(order: Array[Dictionary]) -> Dictionary:
+func record_race(order: Array[Dictionary], extra := {}) -> Dictionary:
 	var race_team := {}
 	var mine_pos: Array = []
 	var mine_pts := 0
@@ -395,7 +418,7 @@ func record_race(order: Array[Dictionary]) -> Dictionary:
 			better += 1
 	var race_rank := better + 1
 	var expected := strength_rank(player_team)
-	var income := sponsor_income() + mine_pts * int(econ(series_idx)["prize_pt"])
+	var income := sponsor_income() + sponsor_income_per_race() + mine_pts * int(econ(series_idx)["prize_pt"])
 	var cost := running_cost_per_race()
 	money += income - cost
 	var delta := clampf((expected - race_rank) * 2.2, -6.0, 6.0)
@@ -405,11 +428,167 @@ func record_race(order: Array[Dictionary]) -> Dictionary:
 	var res := {"season": season, "round": round_idx + 1, "circuit": circuit_for_round(), "venue": venue(), "pos": mine_pos,
 		"points": mine_pts, "team_rank": race_rank, "expected": expected, "income": income, "cost": cost, "board": delta}
 	race_log.append(res)
+	var podium := false
+	for i in mini(3, order.size()):
+		if order[i]["finished"] and team_of_driver(String(order[i]["name"])) == player_team:
+			podium = true
+			if i == 0:
+				season_stats["wins"] = int(season_stats["wins"]) + 1
+	if podium:
+		season_stats["podiums"] = int(season_stats["podiums"]) + 1
+	var refused := int(extra.get("orders_refused", 0))
+	if refused > 0:
+		team()["tension"] = int(team().get("tension", 0)) + refused
+		news.append("%d team order(s) ignored: tension in the garage." % refused)
+	var obeyed := int(extra.get("orders_obeyed", 0))
+	if obeyed > 0:
+		board = clampf(board + 0.5 * obeyed, 0.0, 100.0)
+	res["orders"] = int(extra.get("orders_given", 0))
+	res["obeyed"] = obeyed
+	res["refused"] = refused
+	res["failures"] = int(extra.get("failures", 0))
+	quali_grid = []
+	quali_result = []
 	_advance_research()
 	round_idx += 1
 	if round_idx >= rounds_total():
 		_end_season()
 	return res
+
+
+# ---------------------------------------------------------------- qualifying
+
+## Run qualifying for the round. `plans` = the run plan (0 safe, 1 balanced, 2 push) for each of your two seats.
+## Fills quali_grid and quali_result (fastest first). Rivals choose their own approach.
+func run_qualifying(plans: Array) -> Array:
+	var r := RandomNumberGenerator.new()
+	r.seed = seed_v + season * 313 + round_idx * 29 + 3
+	var wet := 1.8 if weather_for_round() >= 2 else 1.0
+	var rows: Array = []
+	for ti in teams.size():
+		var t: Dictionary = teams[ti]
+		for seat in 2:
+			var d: Dictionary = t["drivers"][seat]
+			if d.is_empty():
+				continue
+			var plan := int(plans[seat]) if ti == player_team else (1 if r.randf() < 0.6 else (0 if r.randf() < 0.6 else 2))
+			var perf := car_rating(t) * CAR_W + float(d["skill"]) * SKILL_W + QUALI_BONUS[plan] + r.randfn(0.0, QUALI_NOISE[plan] * wet)
+			var note := ""
+			if r.randf() < QUALI_MISTAKE[plan] * wet:
+				perf -= 0.12
+				note = "mistake"
+			rows.append({"name": d["name"], "team": t["name"], "color": t["color"], "time": 88.0 - perf * 6.0, "mine": ti == player_team, "plan": plan, "note": note})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["time"] < b["time"])
+	quali_grid = rows.map(func(x: Dictionary) -> String: return x["name"])
+	quali_result = rows
+	return rows
+
+
+# ---------------------------------------------------------------- sponsors
+
+const SPONSOR_NAMES: Array[String] = ["Helix Energy", "Northwind Bank", "Kestrel Watches", "Orbit Telecom", "Volta Drinks", "Atlas Logistics", "Zephyr Airlines", "Quanta Systems"]
+
+
+func sponsor_slots() -> int:
+	return 2 + (1 if reputation >= 50.0 else 0)
+
+
+func _expected_points() -> float:
+	return 38.0 * pow(0.6, float(strength_rank(player_team) - 1)) * float(rounds_total())
+
+
+func _gen_sponsor_offers() -> void:
+	sponsor_offers.clear()
+	var r := _rng(21)
+	var names := SPONSOR_NAMES.duplicate()
+	for i in range(names.size() - 1, 0, -1):
+		var j := r.randi_range(0, i)
+		var tmp: String = names[i]
+		names[i] = names[j]
+		names[j] = tmp
+	var rank := strength_rank(player_team)
+	var base := float(sponsor_income())
+	var kinds := ["points", "podium", "rank", "beat"]
+	for i in 4:
+		var kind: String = kinds[i]
+		var diff := r.randi_range(0, 2)                  # 0 comfortable, 1 fair, 2 ambitious
+		var mult: float = [0.8, 1.0, 1.4][diff]
+		var gm: float = [1.05, 1.5, 2.0][diff]            # how far above the expected result the goal sits
+		var deal := {"name": names[i], "kind": kind, "diff": diff, "pay": int(base * 0.11 * mult / 1000.0) * 1000,
+			"bonus": int(base * rounds_total() * 0.2 * mult / 1000.0) * 1000, "penalty": 3.0 + 2.0 * diff}
+		match kind:
+			"points":
+				deal["goal"] = int(_expected_points() * gm)
+				deal["text"] = "Score %d team points" % int(deal["goal"])
+			"podium":
+				deal["goal"] = maxi(1, int(round(float(rounds_total()) * 0.5 * pow(0.8, float(rank - 1)) * gm)))
+				deal["text"] = "Reach the podium in %d races" % int(deal["goal"])
+			"rank":
+				deal["goal"] = clampi(rank - diff, 1, teams.size())
+				deal["text"] = "Finish the constructors' table in P%d or better" % int(deal["goal"])
+			_:
+				var ri := clampi(strength_rank(player_team) - 1 - (1 if diff == 2 else 0), 1, teams.size()) - 1
+				var order: Array[int] = []
+				for k in teams.size():
+					order.append(k)
+				order.sort_custom(func(a: int, b: int) -> bool: return strength(teams[a]) > strength(teams[b]))
+				var rival: int = order[clampi(ri, 0, teams.size() - 1)]
+				if rival == player_team:
+					rival = order[mini(ri + 1, teams.size() - 1)]
+				deal["rival"] = teams[rival]["name"]
+				deal["goal"] = 1
+				deal["text"] = "Finish ahead of %s" % deal["rival"]
+		sponsor_offers.append(deal)
+
+
+func sponsor_value(deal: Dictionary) -> int:
+	match String(deal["kind"]):
+		"points":
+			return int(team_pts.get(team()["name"], 0))
+		"podium":
+			return int(season_stats["podiums"])
+		"rank":
+			return player_rank()
+	return 1 if int(team_pts.get(team()["name"], 0)) > int(team_pts.get(String(deal.get("rival", "")), 0)) else 0
+
+
+func sponsor_met(deal: Dictionary) -> bool:
+	var v := sponsor_value(deal)
+	return v <= int(deal["goal"]) if deal["kind"] == "rank" else v >= int(deal["goal"])
+
+
+func sign_sponsor(i: int) -> String:
+	if i < 0 or i >= sponsor_offers.size():
+		return "Invalid deal."
+	if sponsors.size() >= sponsor_slots():
+		return "All %d sponsor slots are used." % sponsor_slots()
+	var deal: Dictionary = sponsor_offers[i]
+	sponsor_offers.remove_at(i)
+	sponsors.append(deal)
+	money += int(deal["pay"]) * 2                         # a signing payment
+	news.append("Signed %s: %s." % [deal["name"], deal["text"]])
+	return ""
+
+
+func sponsor_income_per_race() -> int:
+	var s := 0
+	for d in sponsors:
+		s += int(d["pay"])
+	return s
+
+
+func _settle_sponsors() -> void:
+	for d in sponsors:
+		sponsor_log.append({"diff": int(d["diff"]), "kind": d["kind"], "met": sponsor_met(d)})
+		if sponsor_met(d):
+			money += int(d["bonus"])
+			reputation = clampf(reputation + 1.0, 0.0, 100.0)
+			news.append("%s paid a $%s bonus: %s." % [d["name"], fmt(int(d["bonus"])), d["text"]])
+		else:
+			money -= int(d["bonus"]) / 3
+			board = clampf(board - float(d["penalty"]), 0.0, 100.0)
+			news.append("%s is unhappy: goal missed (%s). Clawback $%s." % [d["name"], d["text"], fmt(int(d["bonus"]) / 3)])
+	sponsors.clear()
 
 
 # ---------------------------------------------------------------- tables
@@ -596,6 +775,9 @@ func extend_driver(seat: int) -> String:
 # ---------------------------------------------------------------- season end
 
 func _end_season() -> void:
+	_settle_sponsors()
+	for t in teams:
+		t["tension"] = int(int(t.get("tension", 0)) / 2)
 	var rank := player_rank()
 	var tt := team_table()
 	var dt := driver_table()
@@ -768,7 +950,8 @@ func to_dict() -> Dictionary:
 	return {"v": 1, "manager_name": manager_name, "season": season, "series_idx": series_idx, "round_idx": round_idx,
 		"player_team": player_team, "money": money, "reputation": reputation, "board": board, "objective": objective,
 		"teams": teams, "pool": pool, "staff": staff, "driver_pts": driver_pts, "team_pts": team_pts, "race_log": race_log,
-		"history": history, "news": news, "phase": phase, "offers": offers, "sacked": sacked, "seed_v": seed_v}
+		"history": history, "news": news, "phase": phase, "offers": offers, "sacked": sacked, "seed_v": seed_v,
+		"quali_grid": quali_grid, "quali_result": quali_result, "sponsors": sponsors, "sponsor_offers": sponsor_offers, "season_stats": season_stats}
 
 
 static func from_dict(d: Dictionary) -> ManagerCareer:
@@ -794,6 +977,11 @@ static func from_dict(d: Dictionary) -> ManagerCareer:
 	m.offers.assign(d.get("offers", []))
 	m.sacked = bool(d.get("sacked", false))
 	m.seed_v = int(d.get("seed_v", 1))
+	m.quali_grid = d.get("quali_grid", [])
+	m.quali_result = d.get("quali_result", [])
+	m.sponsors = d.get("sponsors", [])
+	m.sponsor_offers = d.get("sponsor_offers", [])
+	m.season_stats = d.get("season_stats", {"podiums": 0, "wins": 0})
 	if m.teams.is_empty() or m.player_team >= m.teams.size() or not m.staff.has("principal"):
 		return null
 	var mr := RandomNumberGenerator.new()

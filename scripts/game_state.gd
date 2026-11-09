@@ -79,10 +79,10 @@ func start_manager_race() -> void:
 
 
 ## Called once when a manager-career race is classified.
-func record_manager_race(order: Array[Dictionary]) -> void:
+func record_manager_race(order: Array[Dictionary], extra := {}) -> void:
 	if manager == null or pending.get("mode", "") != "manager":
 		return
-	last_mgr_result = manager.record_race(order)
+	last_mgr_result = manager.record_race(order, extra)
 	manager.save()
 
 

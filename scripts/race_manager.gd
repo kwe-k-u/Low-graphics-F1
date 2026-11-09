@@ -74,6 +74,9 @@ func _ready() -> void:
 		e.wear_mult = float(spec.get("wear_mult", 1.0))
 		e.chem = float(spec.get("chem", 100.0))
 		e.team_name = String(spec.get("team", ""))
+		e.reliability = float(spec.get("reliability", 0.0))
+		e.ego = float(spec.get("ego", 50.0))
+		e.teamwork = float(spec.get("teamwork", 50.0))
 		e.name = spec["name"]
 		e.box = s
 		var idx := (n - 2 * (s + 1)) % n                 # 8 m between grid slots
@@ -153,10 +156,11 @@ func _physics_process(delta: float) -> void:
 		_update_tow()
 		_stewards(delta)
 		_teammate_fights(delta)
+		_apply_orders(delta)
 
-	if state == State.RACING and player.finished:
+	if state == State.RACING and (player.finished or (player.retired and not finish_order.is_empty())):
 		_since_player_finish += delta
-		if finish_order.size() == entries.size() or _since_player_finish > 45.0:
+		if finish_order.size() + _retired_count() >= entries.size() or _since_player_finish > 45.0:
 			state = State.FINISHED
 			if verbose:
 				_print_results()
@@ -165,6 +169,9 @@ func _physics_process(delta: float) -> void:
 signal penalty_given(entry: RaceEntry, secs: float, points: int, reason: String)
 signal steward_warning(entry: RaceEntry, text: String)
 signal team_clash(a: RaceEntry, b: RaceEntry, text: String)
+signal car_failed(e: RaceEntry, kind: String, text: String)
+signal car_damaged(e: RaceEntry, text: String)
+signal order_result(e: RaceEntry, text: String, obeyed: bool)
 
 const TOW_MIN := 5.0       # m behind the car ahead where the wake starts to help
 const TOW_MAX := 38.0      # m: the zone's far end (where the cue starts)
@@ -240,9 +247,124 @@ func _teammate_fights(delta: float) -> void:
 				for x in [a, b]:
 					x.car.linear_velocity *= 0.6
 				add_penalty(behind, 3.0, 0, "colliding with teammate %s" % ahead.name)
+				_damage(behind, 0.45, "%s has front wing damage" % behind.name)
+				_damage(ahead, 0.2, "%s has floor damage" % ahead.name)
 				team_clash.emit(a, b, "%s and %s touched fighting each other" % [a.name, b.name])
 				if verbose:
 					print("[clash] %s and %s touched (chemistry %.0f)" % [a.name, b.name, a.chem])
+
+
+const FAIL_BASE := 0.08      # chance a typical car fails during a race
+
+
+func _retired_count() -> int:
+	var n := 0
+	for e in entries:
+		if e.retired:
+			n += 1
+	return n
+
+
+func _damage(e: RaceEntry, amount: float, text: String) -> void:
+	e.damage = minf(e.damage + amount, 1.0)
+	car_damaged.emit(e, text)
+	if verbose:
+		print("[damage] %s +%.2f (now %.2f)" % [e.name, amount, e.damage])
+
+
+## Mechanical failures: rarer for reliable cars, likelier when pushing (principal's pace calls) and with damage.
+func _reliability(e: RaceEntry, delta: float) -> void:
+	var dur := maxf(float(laps) * 80.0, 120.0)
+	var stress := 1.0 + (maxf(e.ai.pace - 1.0, 0.0) / 0.04) * 1.2 if (e.ai != null and not e.manual) else 1.0
+	stress *= 1.0 + e.damage
+	if randf() < FAIL_BASE * e.reliability * stress / dur * delta:
+		force_failure(e, "")
+
+
+func force_failure(e: RaceEntry, kind: String) -> void:
+	if kind == "":
+		var x := randf()
+		kind = "engine" if x < 0.55 else ("gearbox" if x < 0.8 else "puncture")
+	e.failure = kind
+	match kind:
+		"engine":
+			e.retired = true
+			e.car.locked = true
+			e.pit_request = false
+			car_failed.emit(e, kind, "%s: engine failure, the car is out" % e.name)
+		"gearbox":
+			if e.ai != null:
+				e.ai.limp = 0.8
+			car_failed.emit(e, kind, "%s: gearbox trouble, losing pace" % e.name)
+		_:
+			e.tyres.wear = maxf(e.tyres.wear, 0.85)
+			_damage(e, 0.25, "%s has a puncture" % e.name)
+			car_failed.emit(e, kind, "%s: puncture, needs new tyres" % e.name)
+	if verbose:
+		print("[failure] %s: %s" % [e.name, kind])
+
+
+func teammate_of(e: RaceEntry) -> RaceEntry:
+	for o in entries:
+		if o != e and o.team_name != "" and o.team_name == e.team_name:
+			return o
+	return null
+
+
+## Team orders from the pit wall. kind: "hold" (do not attack your teammate), "swap" (the car ahead lets its teammate
+## through), "free" (race freely). The driver may refuse: egos and bad chemistry make that likelier.
+func team_order(e: RaceEntry, kind: String) -> void:
+	var mate := teammate_of(e)
+	if mate == null or e.retired or mate.retired:
+		return
+	if kind == "free":
+		e.hold_order = false
+		mate.hold_order = false
+		e.let_by = null
+		mate.let_by = null
+		order_result.emit(e, "Free race: you can race each other, but keep it clean.", true)
+		return
+	var ahead := e if e.total >= mate.total else mate
+	var behind := mate if ahead == e else e
+	var giver := behind if kind == "hold" else ahead      # who has to give way
+	var chance := clampf(0.97 - giver.ego / 180.0 - maxf(0.0, 50.0 - giver.chem) / 150.0 + giver.teamwork / 400.0, 0.05, 0.98)
+	giver.orders_given += 1
+	if randf() <= chance:
+		giver.orders_obeyed += 1
+		if kind == "hold":
+			e.hold_order = true
+			mate.hold_order = true
+			order_result.emit(giver, "%s: understood, holding position." % giver.name, true)
+		else:
+			giver.let_by = behind if giver == ahead else ahead
+			giver.let_by_t = 0.0
+			order_result.emit(giver, "%s: okay, letting %s through." % [giver.name, giver.let_by.name], true)
+	else:
+		giver.orders_refused += 1
+		order_result.emit(giver, "%s: no, I'm faster, I'm staying ahead!" % giver.name, false)
+	if verbose:
+		print("[order] %s -> %s: %s (chance %.0f%%)" % [kind, giver.name, "obeyed" if giver.let_by != null or giver.hold_order else "refused", chance * 100.0])
+
+
+func _apply_orders(delta: float) -> void:
+	for e in entries:
+		if e.ai == null or e.retired:
+			continue
+		var mate := teammate_of(e)
+		if mate == null or mate.retired:
+			e.hold_order = false
+			e.let_by = null
+			continue
+		if e.hold_order and e.total < mate.total and e.car.global_position.distance_to(mate.car.global_position) < 40.0:
+			e.ai.fight = minf(e.ai.fight, 0.93)            # sit behind the teammate
+		if e.let_by != null:
+			e.let_by_t += delta
+			if e.total > e.let_by.total + 6 or e.let_by_t > 90.0 or e.let_by.retired:
+				if e.total > e.let_by.total + 6 or e.let_by.retired:
+					order_result.emit(e, "%s let %s through." % [e.name, e.let_by.name], true)
+				e.let_by = null
+			else:
+				e.ai.fight = minf(e.ai.fight, 0.9)
 
 
 func add_penalty(e: RaceEntry, secs: float, points: int, reason: String) -> void:
@@ -329,7 +451,9 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 			load *= 1.5
 		load *= e.wear_mult
 		e.tyres.update(delta, load, weather.wetness)
-	e.car.grip = e.tyres.grip_multiplier(weather.wetness, weather.grip) * (1.0 if on_track else 0.45) * e.car.grip_mult
+	e.car.grip = e.tyres.grip_multiplier(weather.wetness, weather.grip) * (1.0 if on_track else 0.45) * e.car.grip_mult * (1.0 - 0.18 * e.damage)
+	if state == State.RACING and not e.retired and not e.finished and e.reliability > 0.0:
+		_reliability(e, delta)
 
 	var crossed := floori(float(e.total) / n)
 	if racing and crossed > e.lap_count:
@@ -392,7 +516,7 @@ func _update_pit(e: RaceEntry, n: int, delta: float) -> void:
 			var speed := maxf(e.car.forward_speed, 0.0)
 			if (d <= 0.8 and speed < 3.0) or d < -2.0:
 				e.pit_state = RaceEntry.Pit.SERVICE
-				e.pit_timer = (STOP_TIME + randf_range(0.0, 0.5) + (1.5 if randf() < 0.1 else 0.0)) * e.pit_mult
+				e.pit_timer = (STOP_TIME + randf_range(0.0, 0.5) + (1.5 if randf() < 0.1 else 0.0)) * e.pit_mult + 4.0 * e.damage   # a new nose takes time
 				e.car.locked = true
 				if verbose:
 					print("[pit] %s stops at %.1fs (lap %d)" % [e.name, race_time, maxi(e.lap_count, 0) + 1])
@@ -400,6 +524,9 @@ func _update_pit(e: RaceEntry, n: int, delta: float) -> void:
 			e.pit_timer -= delta
 			if e.pit_timer <= 0.0:
 				e.tyres = _new_tyres(e.next_compound, 0.4)
+				e.damage = 0.0
+				if e.failure == "puncture":
+					e.failure = ""
 				e.compounds_used.append(e.next_compound)
 				e.pit_stops += 1
 				e.car.locked = false
@@ -429,6 +556,9 @@ func _advance_pit_idx(e: RaceEntry) -> void:
 
 func _ai_pit_decision(e: RaceEntry, delta: float) -> void:
 	if e.pit_request:
+		return
+	if e.damage >= 0.3 and e.pit_state == RaceEntry.Pit.NONE and laps - maxi(e.lap_count, 0) >= 2:
+		request_pit(e, TyreState.Compound.HARD if e.tyres.compound != TyreState.Compound.HARD else TyreState.Compound.MEDIUM)
 		return
 	var wet := weather.wetness
 	var cur := e.tyres.compound

@@ -28,6 +28,7 @@ const NODES: Array[Dictionary] = [
 	{"id": "wind", "name": "Wind tunnel", "branch": "support", "tier": 2, "req": ["cfd"], "blurb": "A second research slot"},
 	{"id": "sim", "name": "Driver simulator", "branch": "support", "tier": 2, "req": [], "blurb": "Drivers grow 35% faster, chemistry +6"},
 	{"id": "pit", "name": "Pit crew academy", "branch": "support", "tier": 2, "req": [], "blurb": "Pit stops 12% faster"},
+	{"id": "rel", "name": "Reliability programme", "branch": "support", "tier": 3, "req": ["pit"], "blurb": "Mechanical failures 40% rarer"},
 	{"id": "tyre", "name": "Tyre management lab", "branch": "support", "tier": 3, "req": ["ch1"], "blurb": "Tyres wear 10% slower"},
 ]
 
@@ -103,6 +104,10 @@ static func cost(id: String, base: int, r: Dictionary, engineer_q: float) -> int
 
 static func rounds(id: String) -> int:
 	return TIER_ROUNDS[int(node(id)["tier"]) - 1]
+
+
+static func rel_mult(r: Dictionary) -> float:
+	return 0.6 if is_done(r, "rel") else 1.0
 
 
 static func pit_mult(r: Dictionary) -> float:
