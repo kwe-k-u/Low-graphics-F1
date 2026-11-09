@@ -48,6 +48,10 @@ func _ready() -> void:
 		Game.in_manager_flow = true
 		Game.start_manager_race.call_deferred()
 		return
+	if "--quali-test" in args:
+		Game.career = Career.new_game("Test Driver", Career.starting_offers()[0])
+		Game.start_quali.call_deferred()
+		return
 	if "--practice-test" in args:
 		Game.career = Career.new_game("Test Driver", Career.starting_offers()[0])
 		Game.start_practice.call_deferred()
@@ -65,6 +69,8 @@ func _ready() -> void:
 		_route_manager()
 	elif Game.in_career_flow and Game.career != null:
 		_route_career()
+	elif not Game.tutorial_seen and DisplayServer.get_name() != "headless" and not _has_arg("--menu-shots"):
+		_show_howto()                       # first launch: the quick guide
 	else:
 		_show_main()
 	for a in OS.get_cmdline_user_args():
@@ -246,6 +252,8 @@ func _show_main() -> void:
 	_btn(col, "Quick race", _show_quick)
 	_btn(col, "Team Principal - single race", _show_tp)
 	_btn(col, "Car setup", func() -> void: _setup_menu.show_menu(Game.setup))
+	_btn(col, "Settings", _show_settings)
+	_btn(col, "How to play", _show_howto)
 	_btn(col, "Quit", func() -> void: get_tree().quit())
 	_focus(first if first != null else nb)
 	var sp2 := Control.new()
@@ -445,7 +453,7 @@ func _show_hub() -> void:
 	if c.week_step == 1:
 		plan = "Practice week: a free session with your engineer improves the car for the race."
 	elif c.week_step == 2:
-		plan = "Race week: agree the strategy with the team, then race."
+		plan = "Race week: qualify for your grid slot, agree the strategy with the team, then race."
 	_label(r, plan, 14, UiStyle.YELLOW)
 	var first_btn: Button = null
 	if c.week_step == 0:
@@ -473,6 +481,8 @@ func _show_hub() -> void:
 			c.save()
 			_show_hub())
 	else:
+		var qdone := c.quali_done()
+		_btn(mid, "Qualifying  (3 laps)" if not qdone else "Qualified P%d  -  %s" % [c.quali_pos, UiStyle.fmt_time(c.quali_time)], func() -> void: Game.start_quali(), 0.0, qdone)
 		_btn(mid, "Strategy meeting  (%s)" % ("agreed" if not c.strategy.is_empty() else "not held"), _show_strategy)
 		var go := _btn(mid, "RACE", func() -> void: Game.start_career_race(), 0.0)
 		go.custom_minimum_size = Vector2(0, 56)
@@ -933,6 +943,10 @@ func _demo_shots(dir: String) -> void:
 	mg.sign_sponsor(0)
 	_show_mgr_sponsors()
 	await _snap(dir, "g4d_sponsors")
+	_show_settings()
+	await _snap(dir, "g0_settings")
+	_show_howto()
+	await _snap(dir, "g0_howto")
 	_show_mgr_weekend()
 	await _snap(dir, "g4e_weekend")
 	_show_mgr_targets()
@@ -1746,6 +1760,102 @@ func _show_mgr_talk(seat: int, back: Callable, message := "", feedback: Array = 
 			fl.custom_minimum_size = Vector2(620, 0)
 	var bk := _btn(v, "Back", back, 200)
 	_focus(bk)
+
+
+func _has_arg(prefix: String) -> bool:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with(prefix):
+			return true
+	return false
+
+
+func _show_settings() -> void:
+	var v := _screen("SETTINGS", "Saved automatically.")
+	var card := _card(v, "SOUND AND PICTURE", 640)
+	var vh := HBoxContainer.new()
+	card.add_child(vh)
+	_label(vh, "Master volume   ", 16, UiStyle.DIM)
+	var vs := HSlider.new()
+	vs.min_value = 0.0
+	vs.max_value = 1.0
+	vs.step = 0.05
+	vs.value = Game.volume
+	vs.custom_minimum_size = Vector2(300, 28)
+	vs.value_changed.connect(func(x: float) -> void:
+		Game.volume = x
+		Game.apply_settings()
+		Game.save_prefs())
+	vh.add_child(vs)
+	_label(card, "Graphics quality (lower is faster on weak laptops)", 15, UiStyle.DIM)
+	var q := OptionButton.new()
+	for n in ["Low  -  fastest", "Medium", "High"]:
+		q.add_item(n)
+	q.select(Game.quality_pref)
+	q.custom_minimum_size = Vector2(0, 42)
+	q.item_selected.connect(func(i: int) -> void:
+		Game.quality_pref = i
+		Game.save_prefs())
+	card.add_child(q)
+	var fs := CheckButton.new()
+	fs.text = "Fullscreen"
+	fs.button_pressed = Game.fullscreen
+	fs.toggled.connect(func(on: bool) -> void:
+		Game.fullscreen = on
+		Game.apply_settings()
+		Game.save_prefs())
+	card.add_child(fs)
+	var card2 := _card(v, "RACE DEFAULTS", 640)
+	_label(card2, "Race length", 15, UiStyle.DIM)
+	var lap := OptionButton.new()
+	for n in ["Rookie  -  short race", "Racer  -  half distance", "Tournament  -  full distance"]:
+		lap.add_item(n)
+	lap.select(Game.lap_level)
+	lap.custom_minimum_size = Vector2(0, 42)
+	lap.item_selected.connect(func(i: int) -> void:
+		Game.lap_level = i
+		Game.save_prefs())
+	card2.add_child(lap)
+	_label(card2, "Starting camera: press C in a race to change it; the last one you used is remembered.", 13, UiStyle.DIM)
+	_btn(v, "Show the first-run guide again", func() -> void:
+		Game.tutorial_seen = false
+		Game.save_prefs()
+		_show_howto(), 360)
+	var back := _btn(v, "Back", _show_main, 200)
+	_focus(back)
+
+
+func _show_howto() -> void:
+	Game.tutorial_seen = true
+	Game.save_prefs()
+	var v := _screen("HOW TO PLAY", "Everything you need for your first race.")
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 16)
+	v.add_child(cols)
+	var a := _card(cols, "DRIVING", 470)
+	for line in ["W / S   throttle and brake (hold S at a stop to reverse)", "A / D   steer.  Gamepad: triggers and left stick",
+			"C   camera   L   racing line   R   reset to track", "P   call a pit stop   1-4 / T   choose tyres", "G   ask the engineer about strategy   Tab   car setup",
+			"[ and ]   brake bias   Esc   pause   H   all controls"]:
+		_label(a, line, 14)
+	_label(a, "THE HUD", 13, UiStyle.ACCENT)
+	for line in ["Left: timing tower with gaps, tyres, pit stops and time penalties (+5s)", "Bottom: speed, gear, lap times and the next corner",
+			"Bottom-right map: the engineer's short notes about your driving", "Triangles above the dash: cars behind you.  Green = far, orange = closing, red = attack range"]:
+		var l := _label(a, "- " + line, 13, UiStyle.DIM)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(440, 0)
+	var b := _card(cols, "RACE CONTROL", 470)
+	for line in ["Yellow flag: a car is stopped ahead. Lift and do not overtake.", "Safety car: hold the speed shown on the banner. Go too fast and you get +5 s.",
+			"The pit lane is cheap under the safety car: a good time to change tyres.", "Leaving the track: grass and gravel cut your grip, sand almost stops the car.",
+			"Damage: hitting cars, kerbs at speed or traps breaks parts. The engineer says which and how bad; a pit stop repairs everything.",
+			"Blue flag note: a lapping car is behind you, let it through.", "Y / U: copy or refuse the principal's instruction in career races."]:
+		var l := _label(b, "- " + line, 14)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(440, 0)
+	_label(b, "CAREER WEEK", 13, UiStyle.ACCENT)
+	for line in ["Development: upgrade the car, train, hire staff.", "Practice: a free session; the best lap becomes your ghost.", "Race week: qualify (3 laps), agree a strategy, race."]:
+		_label(b, "- " + line, 14, UiStyle.DIM)
+	var go := _btn(v, "Got it", _show_main, 240)
+	_focus(go)
+
 
 
 ## Header ornaments: a slanted red tab in front of the title and a rule that fades out underneath it.

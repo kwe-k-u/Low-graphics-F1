@@ -3,7 +3,7 @@ extends Control
 ## Bottom-left tyre widget: compound, four tyre blocks coloured by wear, temperature, next stop plan.
 
 const W := 246.0
-const H := 150.0
+const H := 180.0
 
 var race: RaceManager
 var engineer: RaceEngineer
@@ -53,6 +53,16 @@ func _draw() -> void:
 	UiStyle.text(self, "%d%%" % int(t.wear * 100.0), Vector2(124, 100), 40, wc)
 	UiStyle.text(self, "WEAR", Vector2(126, 114), 11, UiStyle.DIM)
 
+	# damage per part: front wing, rear wing, floor, suspension
+	UiStyle.text(self, "DAMAGE", Vector2(12, 150), 10, UiStyle.DIM)
+	var keys := ["front_wing", "rear_wing", "floor", "suspension"]
+	var tags := ["FW", "RW", "FL", "SU"]
+	for k in 4:
+		var lv := float(p.parts[keys[k]])
+		var col := UiStyle.GREEN if lv < 0.05 else (UiStyle.YELLOW if lv < 0.35 else UiStyle.RED)
+		var bx := 64.0 + k * 44.0
+		UiStyle.panel(self, Rect2(bx, 140, 40, 14), Color(col.r, col.g, col.b, 0.25 if lv < 0.05 else 0.85), 3)
+		UiStyle.text(self, tags[k] if lv < 0.05 else "%s %d" % [tags[k], int(lv * 100.0)], Vector2(bx + 20, 151), 10, UiStyle.TEXT if lv >= 0.05 else UiStyle.DIM, HORIZONTAL_ALIGNMENT_CENTER)
 	# plan line
 	var plan_text := ""
 	if p.pit_state != RaceEntry.Pit.NONE:

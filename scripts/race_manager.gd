@@ -64,12 +64,13 @@ func _ready() -> void:
 	var specs := grid if not grid.is_empty() else _default_grid()
 	for s in specs.size():
 		var spec: Dictionary = specs[s]
-		if solo and not spec["is_player"]:
+		if solo and not spec["is_player"] and not spec.get("hidden", false):
 			continue
 		var e := RaceEntry.new()
 		e.is_player = spec["is_player"]
 		e.manual = e.is_player and not player_ai and not spec.get("ai_controlled", false)
 		e.tp_team = spec.get("tp", false)
+		e.hidden = spec.get("hidden", false)
 		e.pit_mult = float(spec.get("pit_mult", 1.0))
 		e.wear_mult = float(spec.get("wear_mult", 1.0))
 		e.chem = float(spec.get("chem", 100.0))
@@ -88,10 +89,14 @@ func _ready() -> void:
 			car.apply_setup(setup)
 		car.locked = true
 		car.ai_ghosting = not e.is_player or e.tp_team
+		car.visible = not e.hidden
 		car.transform = Transform3D(
 			Car.facing(track.tangent_at(idx)),
 			track.samples[idx] + track.right_at(idx) * lat + Vector3(0, 0.8, 0))
 		add_child(car)
+		if e.hidden:
+			car.collision_layer = 0
+			car.collision_mask = 1
 		e.car = car
 		e.last_idx = idx
 		e.total = idx - n
@@ -103,7 +108,8 @@ func _ready() -> void:
 		e.ai_pit_wear = randf_range(0.45, 0.75)
 		e.ai_wet_threshold = randf_range(0.35, 0.7)
 		e.ai_reaction = randf_range(2.0, 25.0)
-		track.add_pit_box(s, spec["color"])
+		if not e.hidden:
+			track.add_pit_box(s, spec["color"])
 
 		var ai := AiDriver.new()
 		ai.car = car
@@ -158,6 +164,7 @@ func _physics_process(delta: float) -> void:
 		_teammate_fights(delta)
 		_apply_orders(delta)
 		_sample_gaps(delta)
+		_update_flags(delta)
 	if state == State.RACING and (player.finished or (player.retired and not finish_order.is_empty())):
 		_since_player_finish += delta
 		if finish_order.size() + _retired_count() >= entries.size() or _since_player_finish > 45.0:
@@ -170,7 +177,9 @@ signal penalty_given(entry: RaceEntry, secs: float, points: int, reason: String)
 signal steward_warning(entry: RaceEntry, text: String)
 signal team_clash(a: RaceEntry, b: RaceEntry, text: String)
 signal car_failed(e: RaceEntry, kind: String, text: String)
-signal car_damaged(e: RaceEntry, text: String)
+signal car_damaged(e: RaceEntry, part: String, level: float, text: String)
+signal flag_changed(kind: String, text: String)
+signal incident(e: RaceEntry, text: String)
 signal order_result(e: RaceEntry, text: String, obeyed: bool)
 signal lap_done(e: RaceEntry)
 
@@ -192,7 +201,7 @@ func _update_tow() -> void:
 		f = f.normalized()
 		var r := f.cross(Vector3.UP)
 		for o in entries:
-			if o == e or o.in_pit_sequence():
+			if o == e or o.in_pit_sequence() or o.hidden:
 				continue
 			var rel := o.car.global_position - e.car.global_position
 			var ahead := rel.dot(f)
@@ -248,8 +257,8 @@ func _teammate_fights(delta: float) -> void:
 				for x in [a, b]:
 					x.car.linear_velocity *= 0.6
 				add_penalty(behind, 3.0, 0, "colliding with teammate %s" % ahead.name)
-				_damage(behind, 0.45, "%s has front wing damage" % behind.name)
-				_damage(ahead, 0.2, "%s has floor damage" % ahead.name)
+				damage_part(behind, "front_wing", 0.45)
+				damage_part(ahead, "floor", 0.2)
 				team_clash.emit(a, b, "%s and %s touched fighting each other" % [a.name, b.name])
 				if verbose:
 					print("[clash] %s and %s touched (chemistry %.0f)" % [a.name, b.name, a.chem])
@@ -266,11 +275,8 @@ func _retired_count() -> int:
 	return n
 
 
-func _damage(e: RaceEntry, amount: float, text: String) -> void:
-	e.damage = minf(e.damage + amount, 1.0)
-	car_damaged.emit(e, text)
-	if verbose:
-		print("[damage] %s +%.2f (now %.2f)" % [e.name, amount, e.damage])
+func _unused_damage() -> void:
+	pass
 
 
 ## Mechanical failures: rarer for reliable cars, likelier when pushing (principal's pace calls) and with damage.
@@ -293,13 +299,20 @@ func force_failure(e: RaceEntry, kind: String) -> void:
 			e.car.locked = true
 			e.pit_request = false
 			car_failed.emit(e, kind, "%s: engine failure, the car is out" % e.name)
+			_on_stopped(e)
+		"crash":
+			e.retired = true
+			e.car.locked = true
+			e.pit_request = false
+			car_failed.emit(e, kind, "%s has crashed out" % e.name)
+			_on_stopped(e)
 		"gearbox":
 			if e.ai != null:
 				e.ai.limp = 0.8
 			car_failed.emit(e, kind, "%s: gearbox trouble, losing pace" % e.name)
 		_:
 			e.tyres.wear = maxf(e.tyres.wear, 0.85)
-			_damage(e, 0.25, "%s has a puncture" % e.name)
+			damage_part(e, "tyre", 0.5)
 			car_failed.emit(e, kind, "%s: puncture, needs new tyres" % e.name)
 	if verbose:
 		print("[failure] %s: %s" % [e.name, kind])
@@ -330,6 +343,11 @@ func gap_trend(e: RaceEntry) -> float:
 	if e.gap_hist.size() < 4:
 		return 0.0
 	return e.gap_hist[e.gap_hist.size() - 1] - e.gap_hist[maxi(e.gap_hist.size() - 6, 0)]
+
+
+## Does a car ahead of the player (or near it) deserve a radio mention?
+func player_in_front_of(e: RaceEntry) -> bool:
+	return player != null and absi(e.position - player.position) <= 2
 
 
 func teammate_of(e: RaceEntry) -> RaceEntry:
@@ -456,7 +474,7 @@ func _stewards(delta: float) -> void:
 	f = f.normalized()
 	var r := f.cross(Vector3.UP)
 	for o in entries:
-		if o == p or o.in_pit_sequence():
+		if o == p or o.in_pit_sequence() or o.hidden:
 			continue
 		var rel := o.car.global_position - p.car.global_position
 		var lon := rel.dot(f)
@@ -513,6 +531,12 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 	e.car.grip = e.tyres.grip_multiplier(weather.wetness, weather.grip) * Track.SURF_GRIP[surf] * (1.0 - 0.22 * e.dirt) * e.car.grip_mult * (1.0 - 0.18 * e.damage)
 	if state == State.RACING and not e.retired and not e.finished and e.reliability > 0.0:
 		_reliability(e, delta)
+	if e.ai != null and not e.manual:
+		_incident(e, delta)
+	if e.manual:
+		_impact(e, delta)
+		if surf >= Track.Surface.GRAVEL and e.car.speed_kmh() > 120.0 and state == State.RACING and fmod(race_time, 1.5) < delta:
+			damage_part(e, "floor", 0.04)
 
 	var crossed := floori(float(e.total) / n)
 	if racing and crossed > e.lap_count:
@@ -589,7 +613,7 @@ func _update_pit(e: RaceEntry, n: int, delta: float) -> void:
 			e.pit_timer -= delta
 			if e.pit_timer <= 0.0:
 				e.tyres = _new_tyres(e.next_compound, 0.4)
-				e.damage = 0.0
+				repair(e)
 				if e.failure == "puncture":
 					e.failure = ""
 				e.compounds_used.append(e.next_compound)
@@ -622,6 +646,9 @@ func _advance_pit_idx(e: RaceEntry) -> void:
 
 func _ai_pit_decision(e: RaceEntry, delta: float) -> void:
 	if e.pit_request:
+		return
+	if sc_state == 1 and e.tyres.wear > 0.3 and laps - maxi(e.lap_count, 0) >= 2 and randf() < 0.6 * delta:      # a cheap stop under the safety car
+		request_pit(e, TyreState.Compound.HARD if e.tyres.compound != TyreState.Compound.HARD else TyreState.Compound.MEDIUM)
 		return
 	if e.damage >= 0.3 and e.pit_state == RaceEntry.Pit.NONE and laps - maxi(e.lap_count, 0) >= 2:
 		request_pit(e, TyreState.Compound.HARD if e.tyres.compound != TyreState.Compound.HARD else TyreState.Compound.MEDIUM)
@@ -678,10 +705,253 @@ func cycle_tyre(e: RaceEntry) -> void:
 	select_tyre(e, (cur + 1) % TyreState.DATA.size())
 
 
+# ------------------------------------------------------------ part damage
+
+const PART_W := {"front_wing": 0.45, "rear_wing": 0.25, "floor": 0.30, "suspension": 0.30, "tyre": 0.25}
+const PART_NAMES := {"front_wing": "front wing", "rear_wing": "rear wing", "floor": "floor", "suspension": "suspension", "tyre": "tyres"}
+
+
+## Damage one part (0..1 each). The total in `damage` feeds grip, pit-stop time, AI pit calls and failure stress; the car's aero uses the parts.
+func damage_part(e: RaceEntry, part: String, amount: float) -> void:
+	e.parts[part] = minf(float(e.parts.get(part, 0.0)) + amount, 1.0)
+	if part == "suspension":
+		e.susp_side = 1.0 if randf() < 0.5 else -1.0
+	_recalc_damage(e)
+	car_damaged.emit(e, part, float(e.parts[part]), "%s: %s damage" % [e.name, PART_NAMES.get(part, part)])
+	if verbose:
+		print("[damage] %s %s +%.2f (now %.2f, total %.2f)" % [e.name, part, amount, e.parts[part], e.damage])
+
+
+func _recalc_damage(e: RaceEntry) -> void:
+	var d := 0.0
+	for k in e.parts:
+		d += float(e.parts[k]) * float(PART_W.get(k, 0.3))
+	e.damage = minf(d, 1.0)
+	var c := e.car
+	c.dmg_fw = float(e.parts["front_wing"])
+	c.dmg_rw = float(e.parts["rear_wing"])
+	c.dmg_floor = float(e.parts["floor"])
+	c.dmg_susp = float(e.parts["suspension"]) * e.susp_side
+
+
+func repair(e: RaceEntry) -> void:
+	for k in e.parts:
+		e.parts[k] = 0.0
+	e.damage = 0.0
+	_recalc_damage(e)
+
+
+## One line per damaged part, worst first (for the strategy card and radio).
+func damage_report(e: RaceEntry) -> Array[String]:
+	var rows: Array = []
+	for k in e.parts:
+		if float(e.parts[k]) > 0.02:
+			rows.append([k, float(e.parts[k])])
+	rows.sort_custom(func(a: Array, b: Array) -> bool: return a[1] > b[1])
+	var out: Array[String] = []
+	for r in rows:
+		out.append("%s %d%%" % [PART_NAMES.get(r[0], r[0]), int(float(r[1]) * 100.0)])
+	return out
+
+
+## The human's car: a sudden loss of speed next to another car is a hit. Where the other car is decides which part breaks.
+func _impact(e: RaceEntry, delta: float) -> void:
+	var v := e.car.linear_velocity
+	e.impact_cd = maxf(e.impact_cd - delta, 0.0)
+	var jolt := (e.last_vel - v).length()
+	e.last_vel = v
+	if state != State.RACING or e.impact_cd > 0.0 or e.in_pit_sequence() or jolt < 6.0:
+		return
+	var part := ""
+	for o in entries:
+		if o == e or o.in_pit_sequence():
+			continue
+		var rel := e.car.to_local(o.car.global_position)
+		if rel.length() < 6.5:
+			if rel.z > 1.5 and absf(rel.x) < 1.8:
+				part = "front_wing"
+			elif rel.z < -1.5 and absf(rel.x) < 1.8:
+				part = "rear_wing"
+			else:
+				part = "floor" if randf() < 0.6 else "suspension"
+			break
+	if part == "":
+		return
+	e.impact_cd = 1.5
+	damage_part(e, part, clampf(jolt / 24.0, 0.12, 0.8))
+
+
+# ------------------------------------------------------------ incidents, flags and the safety car
+
+const SC_SPEED := 36.0          # m/s behind the safety car
+const SC_LIMIT := 1.5           # speed limit as a multiple of that (catching up to the queue is allowed)
+const INCIDENT_BASE := 0.07     # chance per race that an AI car has an incident
+var sc_state := 0               # 0 none, 1 safety car out, 2 coming in this lap
+var sc_total := 0.0             # the safety car's progress in samples (like RaceEntry.total)
+var sc_speed := 0.0
+var sc_node: Node3D
+var sc_count := 0
+var sc_since := 0.0
+var sc_len := 45.0
+var sc_end_lap := 0
+var yellow_zones: Array[Dictionary] = []     # {from, to (sample indices), until}
+var _sc_spent := 0.0
+
+
+## Random incidents for the AI cars: front-wing damage, a spin, or a crash that ends their race.
+func _incident(e: RaceEntry, delta: float) -> void:
+	if e.spin_t > 0.0:
+		e.spin_t -= delta
+	if e.ai != null and e.failure != "gearbox":
+		e.ai.limp = 0.6 if e.spin_t > 0.0 else 1.0
+	if state != State.RACING or e.manual or e.retired or e.finished or e.in_pit_sequence() or race_time < 10.0:
+		return
+	var dur := maxf(float(laps) * 80.0, 120.0)
+	if randf() >= INCIDENT_BASE * (1.35 - e.ai.skill) / dur * delta:
+		return
+	var x := randf()
+	if x < 0.5:
+		damage_part(e, "front_wing", randf_range(0.25, 0.6))
+		incident.emit(e, "%s clipped a rival and has front wing damage." % e.name)
+	elif x < 0.8:
+		e.spin_t = 4.0
+		e.car.linear_velocity *= 0.35
+		incident.emit(e, "%s has spun and lost time." % e.name)
+	else:
+		damage_part(e, "front_wing", 1.0)
+		force_failure(e, "crash")
+
+
+func _on_stopped(e: RaceEntry) -> void:
+	e.retired_at = race_time
+	yellow_zones.append({"from": e.last_idx - 28, "to": e.last_idx + 6, "until": race_time + 60.0, "who": e})
+	flag_changed.emit("YELLOW", "Yellow flag: %s is stopped on the track." % e.name)
+	var leader := order[0] if not order.is_empty() else null
+	if sc_state == 0 and sc_count < 2 and race_time > 15.0 and leader != null and laps - maxi(leader.lap_count, 0) >= 2 and randf() < 0.8:
+		_deploy_sc(leader, "%s is stopped on the circuit." % e.name)
+
+
+func _deploy_sc(leader: RaceEntry, why: String) -> void:
+	sc_state = 1
+	sc_count += 1
+	sc_since = 0.0
+	sc_len = randf_range(38.0, 60.0)
+	sc_total = float(leader.total) + 12.0
+	sc_speed = maxf(leader.car.forward_speed, SC_SPEED)
+	if sc_node == null:
+		sc_node = Node3D.new()
+		var parts := CarModel.build(sc_node, Color(1.0, 0.82, 0.05), Car.WHEEL_POS)
+		var bar := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.9, 0.12, 0.3)
+		bar.mesh = bm
+		var bmat := StandardMaterial3D.new()
+		bmat.albedo_color = Color(1.0, 0.5, 0.0)
+		bmat.emission_enabled = true
+		bmat.emission = Color(1.0, 0.45, 0.0)
+		bar.material_override = bmat
+		bar.position = Vector3(0, 0.78, -0.4)
+		sc_node.add_child(bar)
+		add_child(sc_node)
+		parts.clear()
+	sc_node.visible = true
+	flag_changed.emit("SC", "Safety car deployed: %s" % why)
+	if verbose:
+		print("[safety car] deployed at %.1fs: %s" % [race_time, why])
+
+
+func _update_flags(delta: float) -> void:
+	for i in range(yellow_zones.size() - 1, -1, -1):
+		if race_time > float(yellow_zones[i]["until"]):
+			yellow_zones.remove_at(i)
+	# Marshals clear stopped cars after a while.
+	for e in entries:
+		if e.retired and not e.cleared and race_time - e.retired_at > 20.0 and e.retired_at > 0.0:
+			e.cleared = true
+			var side := 1.0 if randf() < 0.5 else -1.0
+			e.car.global_position = track.samples[e.last_idx] + track.right_at(e.last_idx) * side * (Track.WIDTH * 0.5 + 14.0) + Vector3(0, 0.5, 0)
+			e.car.reset_dynamics()
+	for e in entries:                                # slow down through a yellow-flag sector
+		if e.ai != null:
+			e.ai.yellow = 1.0
+			for z in yellow_zones:
+				if z["who"] != e and _in_zone(e.last_idx, z):
+					e.ai.yellow = 0.8
+	if sc_state == 0:
+		return
+	var n := track.samples.size()
+	sc_since += delta
+	var step_m := Track.STEP
+	sc_speed = move_toward(sc_speed, SC_SPEED, 7.0 * delta)
+	if sc_state == 2:
+		sc_speed = SC_SPEED * 1.15
+	sc_total += sc_speed * delta / step_m
+	var idx := int(floor(sc_total)) % n
+	var f: float = sc_total - floor(sc_total)
+	var p0 := track.samples[(idx + n) % n]
+	var p1 := track.samples[(idx + 1) % n]
+	sc_node.global_position = p0.lerp(p1, f) + Vector3(0, 0.38, 0)
+	sc_node.global_basis = Car.facing((p1 - p0).normalized())
+	var leader := order[0]
+	if sc_state == 1 and sc_since > sc_len and not leader.in_pit_sequence():
+		sc_state = 2
+		sc_end_lap = leader.lap_count
+		flag_changed.emit("SC_IN", "Safety car in this lap.")
+	if sc_state == 2:
+		if (idx + n) % n >= track.pit_entry_index() or leader.lap_count > sc_end_lap:
+			sc_node.visible = false
+		if leader.lap_count > sc_end_lap:
+			sc_state = 0
+			flag_changed.emit("GREEN", "Green flag: racing resumes.")
+			if verbose:
+				print("[safety car] ends at %.1fs" % race_time)
+	_sc_rules(delta)
+
+
+func _in_zone(idx: int, z: Dictionary) -> bool:
+	var n := track.samples.size()
+	var rel := ((idx - int(z["from"])) % n + n) % n
+	return rel <= int(z["to"]) - int(z["from"])
+
+
+## Under the safety car: the speed to hold for this car (it opens or closes the gap to the car ahead, never passes it).
+func sc_cap_for(e: RaceEntry) -> float:
+	if sc_state == 0:
+		return INF
+	var ahead_total := sc_total
+	if e.position > 1:
+		ahead_total = float(order[e.position - 2].total)
+	var dist := (ahead_total - float(e.total)) * Track.STEP
+	return SC_SPEED * clampf(0.75 + (dist - 18.0) / 60.0, 0.6, 1.45)
+
+
+## Distance in samples to the next yellow-flag sector ahead of `idx` (-1 if none within 200 samples), and whether we are inside one.
+func yellow_ahead(idx: int) -> Dictionary:
+	var n := track.samples.size()
+	for z in yellow_zones:
+		var rel := ((int(z["from"]) - idx) % n + n) % n
+		if _in_zone(idx, z):
+			return {"inside": true, "dist": 0}
+		if rel < 200:
+			return {"inside": false, "dist": rel}
+	return {}
+
+
+## The human must keep to the safety-car pace: five seconds over the limit costs a time penalty.
+func _sc_rules(delta: float) -> void:
+	var p := player
+	if p == null or sc_state != 1 or p.in_pit_sequence() or p.finished:
+		return
+	p.sc_over = maxf(p.sc_over + delta * (1.0 if p.car.speed_kmh() / 3.6 > SC_SPEED * SC_LIMIT else -2.0), 0.0)
+	if p.sc_over > 2.5:
+		p.sc_over = 0.0
+		add_penalty(p, 5.0, 0, "speeding under the safety car")
+
+
 # ------------------------------------------------------------------- standings
 
 func _standings() -> Array[RaceEntry]:
-	var arr: Array[RaceEntry] = entries.duplicate()
+	var arr: Array[RaceEntry] = entries.filter(func(x: RaceEntry) -> bool: return not x.hidden)
 	arr.sort_custom(func(a: RaceEntry, b: RaceEntry) -> bool:
 		if a.finished != b.finished:
 			return a.finished

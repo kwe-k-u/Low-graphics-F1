@@ -205,9 +205,45 @@ func _on_failed(e: RaceEntry, _kind: String, text: String) -> void:
 		say("%s." % text, 2)
 
 
-func _on_damaged(e: RaceEntry, text: String) -> void:
-	if e.tp_team or e.is_player:
-		say("%s. Box for a new nose when you can." % text, 1)
+func _on_damaged(e: RaceEntry, part: String, level: float, _text: String) -> void:
+	if not (e.tp_team or e.is_player):
+		return
+	if not _can("dmg_%s_%s" % [e.name, part], 6.0):
+		return
+	var who := "" if e.is_player and not e.tp_team else "%s: " % e.name
+	var sev := "minor" if level < 0.25 else ("moderate" if level < 0.55 else "heavy")
+	var pct := int(level * 100.0)
+	var urgent := 2 if (level >= 0.55 or part == "tyre") else 1
+	match part:
+		"front_wing":
+			say("%sFront wing damage, %s (%d%%). Less front grip, expect understeer. Box for a new nose." % [who, sev, pct], urgent)
+		"rear_wing":
+			say("%sRear wing damage, %s (%d%%). The rear will feel loose and we lose downforce. Box when you can." % [who, sev, pct], urgent)
+		"floor":
+			say("%sFloor damage, %s (%d%%). We're losing downforce everywhere." % [who, sev, pct], urgent)
+		"suspension":
+			say("%sSuspension damage, %s (%d%%). The car will pull to one side, take care in the corners." % [who, sev, pct], urgent)
+		"tyre":
+			say("%sPuncture! Box now for new tyres." % who, 2)
+	if e.is_player:
+		note("%s damaged. Box." % String(RaceManager.PART_NAMES.get(part, part)).capitalize(), 2)
+
+
+func _on_flag(kind: String, text: String) -> void:
+	match kind:
+		"YELLOW":
+			say("%s Be careful through that sector." % text, 1)
+		"SC":
+			say("Safety car, safety car! %s Hold the delta and no overtaking. The pit lane is open." % text, 2)
+		"SC_IN":
+			say("Safety car in this lap. Stay close, prepare to go green.", 1)
+		"GREEN":
+			say("Green flag, green flag! Go go go!", 1)
+
+
+func _on_incident(e: RaceEntry, text: String) -> void:
+	if e.tp_team or race.player_in_front_of(e):
+		say(text, 0)
 
 
 func _on_order(e: RaceEntry, text: String, obeyed: bool) -> void:
@@ -236,6 +272,8 @@ func start() -> void:
 		race.car_failed.connect(_on_failed)
 		race.car_damaged.connect(_on_damaged)
 		race.order_result.connect(_on_order)
+		race.flag_changed.connect(_on_flag)
+		race.incident.connect(_on_incident)
 	_prev_wet = weather.wetness
 	_recompute_plan()
 
@@ -327,11 +365,16 @@ func _watch_driving(p: RaceEntry, delta: float) -> void:
 	if _note_clock < 0.5:
 		return
 	_note_clock = 0.0
+	var yf := race.yellow_ahead(p.last_idx)
+	if not yf.is_empty() and _can("yellow_note", 12.0):
+		note("Yellow flag. No overtaking." if yf["inside"] else "Yellow flag ahead. Lift.", 2)
+	if race.sc_state == 1 and _can("sc_note", 15.0):
+		note("Safety car. Hold %d km/h." % int(RaceManager.SC_SPEED * 3.6), 1)
 	if not inside and p.tow_target != null and p.tow < 0.2 and p.tow_dist < 75.0 and speed > 55.0 and _can("tow_note", 25.0):
 		note("Tuck in behind %s. Slipstream." % UiStyle.code_for(p.tow_target.name), 1)
 	var n := track.samples.size()
 	for o in race.entries:
-		if o != p and not o.finished and not o.in_pit_sequence() and o.total - p.total >= n - 150:
+		if o != p and not o.hidden and not o.finished and not o.in_pit_sequence() and o.total - p.total >= n - 150:
 			var rel := p.car.to_local(o.car.global_position)
 			if rel.z < 0.0 and rel.z > -60.0 and _can("blue_" + o.name, 18.0):
 				note("Blue flag. Let %s by." % UiStyle.code_for(o.name), 2)
@@ -644,6 +687,9 @@ func strategy_lines() -> Array[String]:
 	var rate: float = plan.get("wear_rate", 0.0)
 	if rate > 0.001:
 		lines.append("Wear: about %d%% per lap, grip cliff in ~%.1f laps." % [int(rate * 100.0), plan.get("to_cliff", 0.0)])
+	var dmg := race.damage_report(p)
+	if not dmg.is_empty():
+		lines.append("DAMAGE: " + ", ".join(dmg))
 	lines.append("Compound rule: %s" % ("done" if p.mandatory_done() else "NOT yet satisfied (+%ds penalty)" % int(RaceManager.MANDATORY_PENALTY)))
 	lines.append("Pit: %s" % ("requested - will box at the next entry" if p.pit_request else "not requested  [P] to call it"))
 	var rivals: Array[String] = []

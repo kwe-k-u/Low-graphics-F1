@@ -17,6 +17,10 @@ var last_result := {}            # summary of the last recorded career race, sho
 
 const PREFS_PATH := "user://prefs.cfg"
 var camera_mode := 0             # remembered between races (and launches)
+var volume := 0.8                # master volume 0..1
+var fullscreen := false
+var quality_pref := 1            # 0 low, 1 medium, 2 high (remembered)
+var tutorial_seen := false
 var lap_level := 0               # 0 Rookie, 1 Racer, 2 Tournament
 const LAP_LEVELS: Array[String] = ["Rookie", "Racer", "Tournament"]
 
@@ -28,6 +32,11 @@ func _ready() -> void:
 	if cf.load(PREFS_PATH) == OK:
 		camera_mode = int(cf.get_value("race", "camera_mode", 0))
 		lap_level = int(cf.get_value("race", "lap_level", 0))
+		volume = float(cf.get_value("settings", "volume", 0.8))
+		fullscreen = bool(cf.get_value("settings", "fullscreen", false))
+		quality_pref = int(cf.get_value("settings", "quality", 1))
+		tutorial_seen = bool(cf.get_value("settings", "tutorial_seen", false))
+	apply_settings()
 
 
 ## Staff member for a role: the career's hire, or the team's free default (a quick race uses a middling one).
@@ -43,16 +52,34 @@ func staff_for(role: String) -> Dictionary:
 	return d
 
 
+## Master volume, window mode and the window title (an exported debug build would otherwise say "(DEBUG)").
+func apply_settings() -> void:
+	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(volume, 0.0001)))
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_title("Apex Academy")
+
+
 func save_prefs() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("race", "camera_mode", camera_mode)
 	cf.set_value("race", "lap_level", lap_level)
+	cf.set_value("settings", "volume", volume)
+	cf.set_value("settings", "fullscreen", fullscreen)
+	cf.set_value("settings", "quality", quality_pref)
+	cf.set_value("settings", "tutorial_seen", tutorial_seen)
 	cf.save(PREFS_PATH)
 
 
 func start_practice() -> void:
 	in_career_flow = true
 	pending = career.practice_config()
+	_go(RACE_SCENE)
+
+
+func start_quali() -> void:
+	in_career_flow = true
+	pending = career.quali_config()
 	_go(RACE_SCENE)
 
 

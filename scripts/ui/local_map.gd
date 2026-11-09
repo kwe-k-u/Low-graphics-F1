@@ -118,7 +118,7 @@ func _draw() -> void:
 
 	# --- other cars, then the player
 	for e in race.entries:
-		if e == p:
+		if e == p or e.hidden:
 			continue
 		var cp := _to_map(e.car.global_position, origin_w, fwd, right)
 		if Rect2(0, HEAD_H, W, MAP_H).has_point(cp):

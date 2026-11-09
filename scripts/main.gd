@@ -16,6 +16,7 @@ var pause: PauseMenu
 var setup_menu: SetupMenu
 var career_mode := false
 var practice_mode := false
+var quali_mode := false
 var tp_mode := false
 var manager_mode := false
 var _fail_done: Array[bool] = [false, false, false, false, false, false]
@@ -30,7 +31,7 @@ var bot_limit := 400.0
 
 var selftest := false
 var storm_at := -1.0
-var quality := 1
+var quality := Game.quality_pref
 var bench := false
 var _bench_frames := 0
 var _bench_t0 := 0
@@ -70,6 +71,8 @@ func _ready() -> void:
 		elif a.begins_with("--quality="):
 			quality = clampi(a.get_slice("=", 1).to_int(), 0, 2)
 	_setup_input()
+	if "--sc-shot" in args:        # test hook: pictures while the safety car is out (use with --sc-test)
+		_shots = [{"name": "sc_chase", "rt": 36.0, "cam": 0}, {"name": "sc_tv", "rt": 38.0, "cam": 4}]
 	if "--graph" in args:         # test hook: open the principal's graph panel late in the race
 		_shots = [{"name": "graph", "rt": 125.0, "cam": 4, "graph": true}]
 	if "--trap-shot" in args:     # test hook: park the player's car in the first gravel/sand trap and take one picture
@@ -83,6 +86,7 @@ func _ready() -> void:
 	var cfg: Dictionary = Game.pending
 	career_mode = cfg.get("mode", "") == "career"
 	practice_mode = cfg.get("mode", "") == "practice"
+	quali_mode = cfg.get("mode", "") == "qualifying"
 	manager_mode = cfg.get("mode", "") == "manager"
 	tp_mode = cfg.get("mode", "") == "tp" or manager_mode
 
@@ -114,7 +118,7 @@ func _ready() -> void:
 	race.weather = weather
 	race.verbose = selftest
 	race.player_ai = selftest
-	race.solo = "--solo" in args or practice_mode
+	race.solo = "--solo" in args or practice_mode or quali_mode
 	race.strategy = cfg.get("strategy", {})
 	race.laps = int(cfg.get("laps", 5))
 	race.grid.assign(cfg.get("grid", []))
@@ -203,7 +207,7 @@ func _ready() -> void:
 		hud.tower.row_clicked.connect(_on_row_clicked)
 		hud.tp_panel.car_picked.connect(_select_car)
 		hud.toast("Controlling %s.  Press X or click a car on the pit wall to switch." % race.player.name, 6.0)
-	if practice_mode:
+	if practice_mode or quali_mode:
 		ghost = GhostLap.new()
 		ghost.race = race
 		ghost.track = track
@@ -362,6 +366,14 @@ func _select_car(nxt: RaceEntry) -> void:
 	hud.toast("Controlling %s" % nxt.name)
 
 
+## Lap time of the ideal racing line (the field's qualifying times are set around it).
+func _par_lap() -> float:
+	var t := 0.0
+	for v in line.speeds:
+		t += Track.STEP / maxf(float(v), 5.0)
+	return t
+
+
 func _on_row_clicked(e: RaceEntry) -> void:
 	if hud.tp_graph.visible and hud.tp_graph.subject == e:
 		hud.tp_graph.visible = false
@@ -415,7 +427,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("reset"):
 		race.reset_to_track(race.player)
 	elif event.is_action_pressed("restart"):
-		if practice_mode:
+		if practice_mode or quali_mode:
 			if race.state == RaceManager.State.FINISHED:
 				Game.to_menu()
 		elif career_mode or manager_mode:
@@ -511,6 +523,20 @@ func _physics_process(_delta: float) -> void:
 
 	if ghost != null and selftest and Engine.get_physics_frames() % 600 == 0 and race.is_racing():
 		print("[ghost] t=%.0f has_lap=%s delta=%.2f best=%.2f lap_count=%d" % [race.race_time, ghost.has_lap(), ghost.delta(), ghost.best_time(), race.player.lap_count])
+	if "--sc-test" in OS.get_cmdline_user_args() and race.is_racing():     # test hook: a stopped car, then damage to the player's car
+		if race.race_time > 20.0 and not _fail_done[0]:
+			_fail_done[0] = true
+			for e in race.order:
+				if not e.is_player and e.position >= 3:
+					race.force_failure(e, "engine")
+					break
+		if race.race_time > 50.0 and not _fail_done[1]:
+			_fail_done[1] = true
+			race.damage_part(race.player, "front_wing", 0.4)
+			race.damage_part(race.player, "suspension", 0.3)
+		if race.race_time > 60.0 and not _fail_done[2]:
+			_fail_done[2] = true
+			print("[hook] damage report: ", race.damage_report(race.player), " sc_state ", race.sc_state)
 	if tp_mode and race.player.retired:                 # the selected car is out: take the other one
 		_switch_car()
 	if not tp_mode and not _finish_hint and (race.player.finished or race.player.retired) and race.is_racing():
@@ -554,6 +580,17 @@ func _physics_process(_delta: float) -> void:
 			hud.results.extra_line = "Your team: %d championship points" % TpMode.team_points(race.order)
 		hud.debrief.engineer_report = Advice.engineer_report(tele, Game.staff_for("engineer"), Game.setup, seed_v)
 		hud.debrief.coach_report = Advice.coach_report(tele, Game.staff_for("coach"), seed_v + 7)
+	if quali_mode and not _recorded and race.state == RaceManager.State.FINISHED:
+		_recorded = true
+		var ref_time := _par_lap() * 1.36
+		for re in race.entries:
+			if re.hidden and re.best_lap > 0.0:
+				ref_time = re.best_lap
+		var res := Game.career.apply_quali(race.player.best_lap, ref_time)
+		Game.career.save()
+		hud.toast("Qualified P%d  (%s).  ENTER to leave." % [res["pos"], UiStyle.fmt_time(race.player.best_lap)], 8.0)
+		if selftest:
+			print("[quali] best %.3f ref %.3f -> P%d of %d: %s" % [race.player.best_lap, ref_time, res["pos"], res["rows"].size(), res["rows"].map(func(r: Dictionary) -> String: return "%s %.2f" % [r["name"], r["time"]])])
 	if practice_mode and not _recorded and race.state == RaceManager.State.FINISHED:
 		_recorded = true
 		var bonus := Game.career.apply_practice(maxi(race.player.lap_count, 0))

@@ -39,6 +39,10 @@ var rapport := 55.0              # relationship with the team principal, 0..100:
 var licence := 12                # licence points; lose them all and you miss a race
 var practice_bonus := 0.0        # grip bonus for the next race from a good practice session
 var practiced_round := -1
+var quali_round := -1                # round id (round_idx + season * 100) that has been qualified
+var quali_grid: Array = []           # driver names, fastest first
+var quali_pos := 0
+var quali_time := -1.0
 var strategy := {}               # agreed race strategy {start, pit_lap, accepted}
 
 
@@ -259,6 +263,8 @@ func grid_specs() -> Array[Dictionary]:
 			"downforce": float(s["downforce"]) * (0.95 + 0.10 * qn) * dm,
 			"pace": performance(e) * 100.0 + r.randf_range(-4.0, 4.0)})
 	specs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["pace"] > b["pace"])
+	if quali_round == round_idx + season * 100 and not quali_grid.is_empty():
+		specs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return quali_grid.find(a["name"]) < quali_grid.find(b["name"]))
 	return specs
 
 
@@ -268,6 +274,56 @@ func race_config(level := 0) -> Dictionary:
 	return {"mode": "career", "grid": grid_specs(), "laps": Circuits.laps_for(circ, int(s["laps"]), level),
 		"weather": weather_for_round(), "circuit": circ, "venue": venue(), "strategy": strategy.duplicate(),
 		"series": s["name"], "round": round_idx + 1, "rounds": s["rounds"]}
+
+
+func quali_done() -> bool:
+	return quali_round == round_idx + season * 100
+
+
+## Qualifying session: you alone on soft tyres, three timed laps, best one counts.
+func quali_config() -> Dictionary:
+	var circ := circuit_for_round()
+	var specs := grid_specs()
+	var mine: Dictionary = {}
+	for s in specs:
+		if s["is_player"]:
+			mine = s
+	var ref := mine.duplicate()
+	ref["name"] = "REF"
+	ref["is_player"] = false
+	ref["hidden"] = true
+	ref["ai_controlled"] = true
+	return {"mode": "qualifying", "grid": [mine, ref], "laps": 3, "weather": weather_for_round(), "circuit": circ, "venue": venue(),
+		"strategy": {"start": TyreState.Compound.SOFT}, "series": series()["name"], "round": round_idx + 1, "rounds": series()["rounds"]}
+
+
+const QUALI_PAR := 1.0            # an average field car laps as fast as the hidden reference car (your car, driven by the AI)
+const QUALI_PACE_W := 0.0006      # lap-time change per point of pace
+
+
+## Turn your best lap into a grid. The rest of the field sets times from its pace around `par` (the ideal-line lap time).
+func apply_quali(best_lap: float, par: float) -> Dictionary:
+	var r := _rng_for_round()
+	r.seed += 77
+	var specs := grid_specs()
+	var mean := 0.0
+	for s in specs:
+		mean += float(s["pace"])
+	mean /= maxf(float(specs.size()), 1.0)
+	var rows: Array = []
+	for s in specs:
+		var t := best_lap if s["is_player"] else par * QUALI_PAR * (1.0 - (float(s["pace"]) - mean) * QUALI_PACE_W + r.randfn(0.0, 0.0035))
+		rows.append({"name": s["name"], "time": t, "is_player": s["is_player"]})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["time"] < b["time"])
+	quali_grid = rows.map(func(x: Dictionary) -> String: return x["name"])
+	quali_round = round_idx + season * 100
+	quali_time = best_lap
+	quali_pos = 1
+	for i in rows.size():
+		if rows[i]["is_player"]:
+			quali_pos = i + 1
+	news.insert(0, "Qualifying at %s: P%d on the grid (%s)." % [venue(), quali_pos, "%d:%06.3f" % [int(best_lap / 60.0), fmod(best_lap, 60.0)]])
+	return {"pos": quali_pos, "time": best_lap, "rows": rows}
 
 
 func practice_config() -> Dictionary:
@@ -709,7 +765,7 @@ func to_dict() -> Dictionary:
 		"series_idx": series_idx, "round_idx": round_idx, "contract": contract, "points": points, "results": results,
 		"history": history, "news": news, "phase": phase, "offers": offers, "trained_round": trained_round,
 		"credits": credits, "week_step": week_step, "staff": staff, "upgrades": upgrades, "form": form, "licence": licence,
-		"practice_bonus": practice_bonus, "practiced_round": practiced_round, "race_log": race_log, "strategy": strategy, "rapport": rapport}
+		"practice_bonus": practice_bonus, "practiced_round": practiced_round, "race_log": race_log, "strategy": strategy, "rapport": rapport, "quali_round": quali_round, "quali_grid": quali_grid, "quali_pos": quali_pos, "quali_time": quali_time}
 
 
 static func from_dict(d: Dictionary) -> Career:
@@ -728,6 +784,10 @@ static func from_dict(d: Dictionary) -> Career:
 	c.trained_round = int(d.get("trained_round", -1))
 	c.form = float(d.get("form", 0.0))
 	c.rapport = float(d.get("rapport", 55.0))
+	c.quali_round = int(d.get("quali_round", -1))
+	c.quali_grid = d.get("quali_grid", [])
+	c.quali_pos = int(d.get("quali_pos", 0))
+	c.quali_time = float(d.get("quali_time", -1.0))
 	c.licence = int(d.get("licence", 12))
 	c.practice_bonus = float(d.get("practice_bonus", 0.0))
 	c.practiced_round = int(d.get("practiced_round", -1))

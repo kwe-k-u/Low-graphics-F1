@@ -46,7 +46,7 @@ func _draw() -> void:
 	var r := f.cross(Vector3.UP)
 	var show_gap := rig != null and rig.mode == CameraRig.Mode.TV
 	for o in race.entries:
-		if o == p or o.in_pit_sequence() or o.finished:
+		if o == p or o.hidden or o.in_pit_sequence() or o.finished:
 			continue
 		var rel := o.car.global_position - p.car.global_position
 		var lon := rel.dot(f)

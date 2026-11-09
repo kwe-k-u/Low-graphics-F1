@@ -19,6 +19,8 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	var w := size.x
 	var h := size.y
+	if w < 50.0 or h < 50.0:
+		return
 	# Base gradient: cold navy at the top to near-black at the bottom.
 	draw_polygon(PackedVector2Array([Vector2(0, 0), Vector2(w, 0), Vector2(w, h), Vector2(0, h)]),
 		PackedColorArray([Color(0.055, 0.065, 0.10), Color(0.075, 0.07, 0.11), Color(0.02, 0.022, 0.032), Color(0.02, 0.022, 0.03)]))
@@ -40,8 +42,8 @@ func _draw() -> void:
 		var col := Color(1, 1, 1, a) if i % 3 != 0 else Color(0.9, 0.12, 0.14, a * 1.6)
 		draw_colored_polygon(PackedVector2Array([Vector2(x, h), Vector2(x + bw, h), Vector2(x + bw + slant, 0), Vector2(x + slant, 0)]), col)
 	# Red slab on the left edge with a bright leading edge.
-	draw_colored_polygon(PackedVector2Array([Vector2(0, 0), Vector2(16, 0), Vector2(16 - 52, h), Vector2(0, h)]), Color(0.75, 0.07, 0.09, 0.95))
-	draw_line(Vector2(16, 0), Vector2(16 - 52, h), Color(1.0, 0.42, 0.38, 0.8), 2.0)
+	draw_colored_polygon(PackedVector2Array([Vector2(0, 0), Vector2(26, 0), Vector2(0, h)]), Color(0.75, 0.07, 0.09, 0.95))
+	draw_line(Vector2(26, 0), Vector2(0, h), Color(1.0, 0.42, 0.38, 0.8), 2.0)
 	# Vignette.
 	for e in 6:
 		var f := float(e) / 6.0

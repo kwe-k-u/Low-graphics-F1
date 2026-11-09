@@ -30,6 +30,10 @@ var arb_front := ARB_FRONT
 var arb_rear := ARB_REAR
 var downforce_k := DOWNFORCE
 var drag_k := DRAG
+var dmg_fw := 0.0              # damage 0..1: front wing, rear wing, floor, suspension (signed = pulls to one side)
+var dmg_rw := 0.0
+var dmg_floor := 0.0
+var dmg_susp := 0.0
 var df_front := 0.42           # share of downforce on the front axle
 var gear_scale := 1.0
 var lsd_scale := 1.0
@@ -194,6 +198,11 @@ func apply_setup(s: CarSetup) -> void:
 
 
 ## Zero all motion (used when the car is teleported back onto the track).
+## Share of the downforce that is left after damage (the AI plans its corner speeds with it).
+func aero_scale() -> float:
+	return 1.0 - 0.35 * dmg_floor - 0.275 * (dmg_fw * df_front + dmg_rw * (1.0 - df_front))
+
+
 func reset_dynamics() -> void:
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
@@ -287,9 +296,11 @@ func _physics_process(delta: float) -> void:
 	# 3. Aero.
 	var v := linear_velocity
 	var sp := v.length()
-	var df := downforce_k * sp * sp
-	apply_force(-bas.y * df * df_front, bas * Vector3(0, -0.2, 1.6))
-	apply_force(-bas.y * df * (1.0 - df_front), bas * Vector3(0, -0.2, -1.4))
+	var df := downforce_k * sp * sp * (1.0 - 0.35 * dmg_floor)
+	apply_force(-bas.y * df * df_front * (1.0 - 0.55 * dmg_fw), bas * Vector3(0, -0.2, 1.6))
+	apply_force(-bas.y * df * (1.0 - df_front) * (1.0 - 0.55 * dmg_rw), bas * Vector3(0, -0.2, -1.4))
+	if dmg_susp != 0.0:
+		apply_torque(Vector3.UP * dmg_susp * 450.0 * minf(sp, 60.0) / 60.0)         # bent suspension: the car pulls to one side
 	apply_central_force(-v * sp * drag_k * (1.0 - 0.32 * tow))
 
 	# 4. Drivetrain and per-wheel tyre forces.

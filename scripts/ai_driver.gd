@@ -17,6 +17,7 @@ var entry: RaceEntry
 var race: RaceManager
 var skill := 0.95        # 0..1 scales how hard the AI pushes
 var limp := 1.0          # gearbox/hydraulics trouble
+var yellow := 1.0         # below 1 through a yellow-flag sector
 var fight := 1.0         # below 1 while fighting a teammate
 var pace := 1.0          # team-principal instruction: 0.95 conserve .. 1.0 standard .. 1.04 push
 var lane := 0.0          # preferred lateral offset in metres (+ right)
@@ -76,7 +77,7 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 	var traffic_speed := INF
 	var yield_to := false
 	for other in race.entries:
-		if other.car == car:
+		if other.car == car or other.hidden or entry.hidden:
 			continue
 		var ol := car.to_local(other.car.global_position)  # +z ahead, +x left
 		var ov := other.car.forward_speed
@@ -132,8 +133,8 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 	# --- Speed profile: slow enough for every corner we can still brake for.
 	# Cornering speed from the car's real grip: v^2 * kappa = mu * g * (1 + downforce / weight).
 	var wet_margin := 1.0 - 0.3 * race.weather.wetness          # slides are harder to catch in the wet
-	var mu := Car.MU0 * car.grip * skill * pace * fight * limp * GRIP_FRACTION * wet_margin * line_bonus * (0.93 if yield_to else 1.0)
-	var aero := mu * car.downforce_k / Car.MASS
+	var mu := Car.MU0 * car.grip * skill * pace * fight * limp * GRIP_FRACTION * wet_margin * line_bonus * yellow * (0.93 if yield_to else 1.0)
+	var aero := mu * car.downforce_k * car.aero_scale() / Car.MASS
 	var target_speed := Car.TOP_SPEED
 	for j in LOOKAHEAD_SAMPLES:
 		var kappa := maxf(track.curvature[(idx + j) % n], 0.0005)
@@ -142,6 +143,8 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 		var dist := maxf(j * Track.STEP - 4.0, 0.0)
 		target_speed = minf(target_speed, sqrt(v_corner * v_corner + 2.0 * A_BRAKE * dist))
 	target_speed = minf(target_speed, traffic_speed)
+	if race.sc_state > 0 and not approaching_pit:
+		target_speed = minf(target_speed, race.sc_cap_for(entry))
 	if approaching_pit:
 		# Arrive at the pit entry already at the pit-lane speed limit.
 		var back := (track.pit_entry_index() - idx + n) % n
