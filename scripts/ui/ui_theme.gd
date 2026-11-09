@@ -10,28 +10,32 @@ static func get_theme() -> Theme:
 		return _theme
 	var t := Theme.new()
 	t.default_font_size = 18
+	t.default_font = body_font()
 
-	# Buttons: dark card, red outline on focus/hover, bright when pressed.
-	t.set_stylebox("normal", "Button", UiStyle.box(Color(0.10, 0.11, 0.15, 0.96), 8, Color(0.28, 0.30, 0.38), 1))
-	t.set_stylebox("hover", "Button", UiStyle.box(Color(0.16, 0.12, 0.15, 0.98), 8, UiStyle.ACCENT, 2))
-	t.set_stylebox("focus", "Button", UiStyle.box(Color(0.20, 0.08, 0.10, 0.98), 8, UiStyle.ACCENT, 2))
-	t.set_stylebox("pressed", "Button", UiStyle.box(UiStyle.ACCENT, 8, Color.WHITE, 2))
-	t.set_stylebox("disabled", "Button", UiStyle.box(Color(0.07, 0.08, 0.10, 0.9), 8, Color(0.18, 0.19, 0.24), 1))
+	# Buttons: angular dark glass; a thick red edge slides in on hover/focus, solid red when pressed.
+	t.set_stylebox("normal", "Button", _edge(Color(0.09, 0.10, 0.14, 0.88), Color(0.30, 0.32, 0.40), 3))
+	t.set_stylebox("hover", "Button", _edge(Color(0.17, 0.10, 0.13, 0.96), UiStyle.ACCENT, 8))
+	t.set_stylebox("focus", "Button", _edge(Color(0.21, 0.08, 0.11, 0.98), Color(1.0, 0.30, 0.28), 8))
+	t.set_stylebox("pressed", "Button", _edge(UiStyle.ACCENT, Color.WHITE, 8))
+	t.set_stylebox("disabled", "Button", _edge(Color(0.06, 0.07, 0.09, 0.8), Color(0.16, 0.17, 0.21), 3))
 	t.set_color("font_color", "Button", UiStyle.TEXT)
 	t.set_color("font_hover_color", "Button", Color.WHITE)
 	t.set_color("font_focus_color", "Button", Color.WHITE)
 	t.set_color("font_disabled_color", "Button", Color(0.4, 0.42, 0.48))
-	for sb in ["normal", "hover", "focus", "pressed", "disabled"]:
-		t.get_stylebox(sb, "Button").set_content_margin_all(10)
+	t.set_constant("h_separation", "Button", 10)
 
 	t.set_color("font_color", "Label", UiStyle.TEXT)
-	t.set_stylebox("panel", "PanelContainer", UiStyle.box(Color(0.05, 0.06, 0.09, 0.94), 12, Color(0.22, 0.24, 0.30), 1))
-	t.get_stylebox("panel", "PanelContainer").set_content_margin_all(14)
+	var panel := UiStyle.box(Color(0.04, 0.05, 0.08, 0.80), 3, Color(0.26, 0.28, 0.36, 0.9), 1)
+	var own_panel: StyleBoxFlat = panel.duplicate()
+	own_panel.border_width_top = 2
+	own_panel.border_color = Color(0.26, 0.28, 0.36, 0.9)
+	own_panel.set_content_margin_all(16)
+	t.set_stylebox("panel", "PanelContainer", own_panel)
 
-	t.set_stylebox("normal", "LineEdit", UiStyle.box(Color(0.08, 0.09, 0.12), 6, Color(0.3, 0.32, 0.4), 1))
-	t.set_stylebox("focus", "LineEdit", UiStyle.box(Color(0.10, 0.10, 0.14), 6, UiStyle.ACCENT, 2))
-	t.get_stylebox("normal", "LineEdit").set_content_margin_all(8)
-	t.get_stylebox("focus", "LineEdit").set_content_margin_all(8)
+	t.set_stylebox("normal", "LineEdit", UiStyle.box(Color(0.06, 0.07, 0.10, 0.9), 2, Color(0.3, 0.32, 0.4), 1))
+	t.set_stylebox("focus", "LineEdit", UiStyle.box(Color(0.10, 0.08, 0.11), 2, UiStyle.ACCENT, 2))
+	t.get_stylebox("normal", "LineEdit").set_content_margin_all(9)
+	t.get_stylebox("focus", "LineEdit").set_content_margin_all(9)
 
 	# Sliders and option buttons.
 	for sb_name in ["slider", "grabber_area", "grabber_area_highlight"]:
@@ -42,11 +46,48 @@ static func get_theme() -> Theme:
 		own.content_margin_bottom = 5
 		t.set_stylebox(sb_name, "HSlider", own)
 	for sb in ["normal", "hover", "pressed", "focus"]:
-		t.set_stylebox(sb, "OptionButton", t.get_stylebox("normal" if sb != "focus" else "focus", "Button"))
+		t.set_stylebox(sb, "OptionButton", t.get_stylebox(sb, "Button"))
 	t.set_color("font_color", "OptionButton", UiStyle.TEXT)
 	t.set_stylebox("separator", "HSeparator", UiStyle.box(Color(0.22, 0.24, 0.30), 0))
 	_theme = t
 	return t
+
+
+static func _edge(bg: Color, edge: Color, edge_w: int) -> StyleBoxFlat:
+	var b := StyleBoxFlat.new()
+	b.bg_color = bg
+	b.set_corner_radius_all(2)
+	b.border_color = edge
+	b.border_width_left = edge_w
+	b.border_width_top = 1
+	b.border_width_right = 1
+	b.border_width_bottom = 1
+	b.content_margin_left = 18 + edge_w
+	b.content_margin_right = 14
+	b.content_margin_top = 10
+	b.content_margin_bottom = 10
+	return b
+
+
+## Body font: Bahnschrift (a DIN-style face that ships with Windows 10), falling back to Segoe UI or the built-in font.
+static func body_font() -> Font:
+	var f := SystemFont.new()
+	f.font_names = PackedStringArray(["Bahnschrift", "Segoe UI Semibold", "Segoe UI", "Arial"])
+	f.font_weight = 500
+	f.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+	return f
+
+
+## Display font for titles: heavy, slanted and slightly tracked, like current racing-game headers.
+static func title_font() -> Font:
+	var sys := SystemFont.new()
+	sys.font_names = PackedStringArray(["Bahnschrift", "Segoe UI Black", "Segoe UI", "Arial"])
+	sys.font_weight = 700
+	var v := FontVariation.new()
+	v.base_font = sys
+	v.variation_transform = Transform2D(Vector2(1, 0), Vector2(-0.22, 1), Vector2.ZERO)
+	v.spacing_glyph = 2
+	return v
 
 
 ## Small coloured bar (rating, reputation...) for use in cards.

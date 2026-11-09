@@ -14,15 +14,7 @@ var _toast_until := 0.0
 func _ready() -> void:
 	theme = UiTheme.get_theme()
 	set_anchors_preset(Control.PRESET_FULL_RECT)
-	var bg := ColorRect.new()
-	bg.color = Color(0.025, 0.03, 0.045)
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	add_child(bg)
-	var stripe := ColorRect.new()                         # a red racing stripe
-	stripe.color = Color(0.7, 0.07, 0.09, 0.9)
-	stripe.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-	stripe.custom_minimum_size = Vector2(10, 0)
-	add_child(stripe)
+	add_child(MenuBackdrop.new())
 	_content.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(_content)
 	_toast.add_theme_font_size_override("font_size", 20)
@@ -114,10 +106,22 @@ func _screen(title: String, subtitle := "") -> VBoxContainer:
 	v.add_theme_constant_override("separation", 12)
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sc.add_child(v)
-	var t := _label(v, title, 40, UiStyle.TEXT)
-	t.add_theme_constant_override("outline_size", 0)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 14)
+	v.add_child(head)
+	head.add_child(_Slash.new())
+	var t := _label(head, title.to_upper(), 40, UiStyle.TEXT)
+	t.add_theme_font_override("font", UiTheme.title_font())
+	var rule := _Rule.new()
+	v.add_child(rule)
 	if subtitle != "":
 		_label(v, subtitle, 17, UiStyle.DIM)
+	# Slide and fade the new screen in.
+	_content.modulate.a = 0.0
+	_content.position.x = 26.0
+	var tw := create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(_content, "modulate:a", 1.0, 0.22)
+	tw.tween_property(_content, "position:x", 0.0, 0.22)
 	return v
 
 
@@ -134,7 +138,8 @@ func _label(parent: Control, text: String, size := 18, color := UiStyle.TEXT) ->
 func _btn(parent: Control, text: String, cb: Callable, min_w := 0.0, disabled := false) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.custom_minimum_size = Vector2(min_w, 44)
+	b.custom_minimum_size = Vector2(min_w, 48)
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b.disabled = disabled
 	b.pressed.connect(cb)
 	parent.add_child(b)
@@ -144,6 +149,10 @@ func _btn(parent: Control, text: String, cb: Callable, min_w := 0.0, disabled :=
 func _card(parent: Control, title: String, min_w := 0.0, accent := UiStyle.ACCENT) -> VBoxContainer:
 	var p := PanelContainer.new()
 	p.custom_minimum_size = Vector2(min_w, 0)
+	var sb: StyleBoxFlat = theme.get_stylebox("panel", "PanelContainer").duplicate()
+	sb.border_width_left = 4
+	sb.border_color = accent
+	p.add_theme_stylebox_override("panel", sb)
 	parent.add_child(p)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 7)
@@ -201,7 +210,8 @@ func _show_main() -> void:
 	v.add_child(sp)
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 10)
-	col.custom_minimum_size = Vector2(520, 0)
+	col.custom_minimum_size = Vector2(560, 0)
+	col.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	v.add_child(col)
 	var first: Button = null
 	if Career.has_save():
@@ -1736,3 +1746,23 @@ func _show_mgr_talk(seat: int, back: Callable, message := "", feedback: Array = 
 			fl.custom_minimum_size = Vector2(620, 0)
 	var bk := _btn(v, "Back", back, 200)
 	_focus(bk)
+
+
+## Header ornaments: a slanted red tab in front of the title and a rule that fades out underneath it.
+class _Slash extends Control:
+	func _init() -> void:
+		custom_minimum_size = Vector2(30, 46)
+
+	func _draw() -> void:
+		draw_colored_polygon(PackedVector2Array([Vector2(10, 4), Vector2(30, 4), Vector2(20, 44), Vector2(0, 44)]), UiStyle.ACCENT)
+		draw_colored_polygon(PackedVector2Array([Vector2(1, 4), Vector2(7, 4), Vector2(-3, 44), Vector2(-9, 44)]), Color(1, 1, 1, 0.5))
+
+
+class _Rule extends Control:
+	func _init() -> void:
+		custom_minimum_size = Vector2(0, 4)
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	func _draw() -> void:
+		draw_polygon(PackedVector2Array([Vector2(0, 0), Vector2(size.x, 0), Vector2(size.x, 2), Vector2(0, 2)]),
+			PackedColorArray([UiStyle.ACCENT, Color(0.9, 0.12, 0.12, 0.0), Color(0.9, 0.12, 0.12, 0.0), UiStyle.ACCENT]))

@@ -223,46 +223,9 @@ func speed_kmh() -> float:
 # ------------------------------------------------------------------ visuals
 
 func _build_visuals() -> void:
-	var red := _mat(body_color, 0.3)
-	var dark := _mat(Color(0.08, 0.08, 0.08))
-	_box(Vector3(0.9, 0.35, 3.0), Vector3(0, 0.10, -0.2), red)         # tub
-	_box(Vector3(0.45, 0.22, 1.6), Vector3(0, 0.05, 2.0), red)         # nose
-	_box(Vector3(2.0, 0.05, 0.4), Vector3(0, -0.10, 2.7), dark)        # front wing
-	_box(Vector3(1.6, 0.06, 0.45), Vector3(0, 0.75, -2.1), dark)       # rear wing
-	_box(Vector3(0.06, 0.45, 0.45), Vector3(-0.8, 0.55, -2.1), dark)
-	_box(Vector3(0.06, 0.45, 0.45), Vector3(0.8, 0.55, -2.1), dark)
-	_box(Vector3(1.0, 0.28, 0.9), Vector3(0, 0.40, -0.9), red)         # engine cover
-	helmet = MeshInstance3D.new()
-	var s := SphereMesh.new()
-	s.radius = 0.16
-	s.height = 0.32
-	helmet.mesh = s
-	helmet.material_override = _mat(body_color.lightened(0.6))
-	helmet.position = Vector3(0, 0.50, 0.0)
-	add_child(helmet)
-
-	var tyre_mat := _mat(Color(0.05, 0.05, 0.05))
-	var mark_mat := _mat(Color(0.8, 0.8, 0.8))
-	for i in 4:
-		var w := Node3D.new()
-		add_child(w)
-		var tyre := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = WHEEL_RADIUS
-		cyl.bottom_radius = WHEEL_RADIUS
-		cyl.height = 0.36 if i < 2 else 0.42
-		tyre.mesh = cyl
-		tyre.rotation.z = PI / 2.0
-		tyre.material_override = tyre_mat
-		w.add_child(tyre)
-		for side in [-1.0, 1.0]:                    # white bars so wheel spin is visible
-			var bar := MeshInstance3D.new()
-			var bm := BoxMesh.new()
-			bm.size = Vector3(0.02, 0.06, 0.5)
-			bar.mesh = bm
-			bar.position = Vector3(side * (0.18 if i < 2 else 0.21), 0, 0)
-			bar.material_override = mark_mat
-			w.add_child(bar)
+	var parts := CarModel.build(self, body_color, WHEEL_POS)
+	helmet = parts["helmet"]
+	for w in parts["wheels"]:
 		_wheel_vis.append(w)
 
 

@@ -23,6 +23,15 @@ var curve := Curve3D.new()
 var samples: PackedVector3Array
 var curvature: PackedFloat32Array  # per sample, rad/m (absolute)
 var curv_signed: PackedFloat32Array # + = right-hand turn
+# Off-track surfaces. Gravel and sand traps sit on the outside of the tighter corners; everywhere else beyond the kerb is grass.
+enum Surface { TRACK, KERB, GRASS, GRAVEL, SAND }
+const SURF_NAMES: Array[String] = ["track", "kerb", "grass", "gravel", "sand"]
+const SURF_GRIP: Array[float] = [1.0, 0.96, 0.5, 0.30, 0.20]       # share of the tyres' grip the surface leaves
+const SURF_DRAG: Array[float] = [0.0, 0.0, 0.18, 0.75, 1.5]        # per second: how hard the surface slows the car
+const SURF_WEAR: Array[float] = [1.0, 1.1, 1.4, 1.9, 2.4]          # tyre load multiplier
+var trap_kind := PackedInt32Array()      # per sample: 0 none, 1 gravel, 2 sand
+var trap_side := PackedInt32Array()      # which side of the road (+1 right, -1 left)
+var trap_width := PackedFloat32Array()   # metres of trap beyond the run-off strip
 var corners: Array[Dictionary] = [] # {number, start, apex, end, dir (+1 right), radius}
 var road_material: StandardMaterial3D
 
@@ -31,6 +40,7 @@ func _ready() -> void:
 	_build_curve()
 	_compute_curvature()
 	_detect_corners()
+	_compute_traps()
 	_build_meshes()
 	_build_pit_lane()
 	_build_ground()
@@ -195,6 +205,48 @@ func distance_from_centre(pos: Vector3) -> float:
 	return Vector2(pos.x - p.x, pos.z - p.z).length()
 
 
+## Which surface is under `pos` (idx = the car's nearest track sample).
+func surface_at(pos: Vector3, idx: int) -> int:
+	var lat := (pos - samples[idx]).dot(right_at(idx))
+	var a := absf(lat)
+	var h := WIDTH * 0.5
+	if a <= h + 0.5:
+		return Surface.TRACK
+	if a <= h + 1.6:
+		return Surface.KERB
+	var k := trap_kind[idx]
+	if k > 0 and (lat > 0.0) == (trap_side[idx] > 0) and a >= h + 3.0 and a <= h + 3.0 + trap_width[idx]:
+		return Surface.GRAVEL if k == 1 else Surface.SAND
+	return Surface.GRASS
+
+
+## Traps go on the outside of every corner tighter than R160 m: gravel, and sand for the slowest ones.
+func _compute_traps() -> void:
+	var n := samples.size()
+	trap_kind.resize(n)
+	trap_side.resize(n)
+	trap_width.resize(n)
+	trap_kind.fill(0)
+	trap_width.fill(0.0)
+	trap_side.fill(1)
+	for c in corners:
+		var rad: float = c["radius"]
+		if rad >= 160.0:
+			continue
+		var kind := 2 if rad < 70.0 else 1
+		var first: int = int(c["start"]) - 6
+		var last: int = int(c["end"]) + 18
+		var span := last - first
+		for k in range(0, span + 1):
+			var i := ((first + k) % n + n) % n
+			var edge := minf(float(k), float(span - k)) / 6.0
+			var w := (12.0 if kind == 1 else 10.0) * clampf(edge, 0.0, 1.0)
+			if w > trap_width[i]:
+				trap_kind[i] = kind
+				trap_side[i] = -int(c["dir"])        # the outside of the bend
+				trap_width[i] = w
+
+
 func is_on_track(pos: Vector3) -> bool:
 	return distance_from_centre(pos) < WIDTH * 0.5 + 0.5
 
@@ -216,6 +268,98 @@ func _strip(st: SurfaceTool, a: float, b: float, y: float, c1: Color, c2: Color,
 			st.set_normal(Vector3.UP)
 			st.set_color(col)
 			st.add_vertex(v)
+
+
+func _hash(i: int, k: int) -> float:
+	return fposmod(sin(float(i) * 12.9898 + float(k) * 78.233) * 43758.5453, 1.0)
+
+
+## Visual road: ten lateral strips with a slight crown, per-patch tarmac noise and darker rubbered-in racing lanes.
+func _road_hi() -> ArrayMesh:
+	var n := samples.size()
+	var h := WIDTH * 0.5
+	var ns := 10
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in n:
+		var j := (i + 1) % n
+		for s in ns:
+			var u0 := lerpf(-h, h, float(s) / float(ns))
+			var u1 := lerpf(-h, h, float(s + 1) / float(ns))
+			var um := (u0 + u1) * 0.5
+			var base := 0.175 + (_hash(i, s) - 0.5) * 0.035 + (_hash(i / 6, s + 50) - 0.5) * 0.02
+			var lane := exp(-pow((absf(um) - 2.6) / 1.1, 2.0))            # rubber in the two racing lanes
+			var col := Color(base, base, base * 1.08).darkened(0.18 * lane)
+			var y0 := 0.014 * (1.0 - pow(u0 / h, 2.0))
+			var y1 := 0.014 * (1.0 - pow(u1 / h, 2.0))
+			var a0 := samples[i] + right_at(i) * u0 + Vector3(0, y0, 0)
+			var b0 := samples[i] + right_at(i) * u1 + Vector3(0, y1, 0)
+			var a1 := samples[j] + right_at(j) * u0 + Vector3(0, y0, 0)
+			var b1 := samples[j] + right_at(j) * u1 + Vector3(0, y1, 0)
+			for v in [a0, a1, b1, a0, b1, b0]:
+				st.set_normal(Vector3.UP)
+				st.set_color(col)
+				st.add_vertex(v)
+	return st.commit()
+
+
+## Raised kerbs: a flat red/white rumble strip with a sloped outer edge, both sides.
+func _kerbs() -> ArrayMesh:
+	var n := samples.size()
+	var h := WIDTH * 0.5
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for side in [-1.0, 1.0]:
+		for i in n:
+			var j := (i + 1) % n
+			var col := Color(0.82, 0.05, 0.06) if (i / 2) % 2 == 0 else Color(0.95, 0.95, 0.95)
+			var rows := [[h, 0.0], [h + 0.04, 0.045], [h + 0.9, 0.045], [h + 1.5, 0.0]]
+			for r in 3:
+				var ua: float = rows[r][0] * side
+				var ub: float = rows[r + 1][0] * side
+				var ya: float = rows[r][1]
+				var yb: float = rows[r + 1][1]
+				var shade := col.darkened(0.25) if r != 1 else col
+				_quad(st, i, j, ua, ub, ya, shade, yb)
+	return st.commit()
+
+
+## Mown grass bands beside the road, plus the gravel and sand traps with speckled colour.
+func _surfaces() -> ArrayMesh:
+	var n := samples.size()
+	var h := WIDTH * 0.5
+	var ground: Color = Circuits.get_circuit(circuit_idx).get("ground", Color(0.12, 0.35, 0.12))
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for side in [-1.0, 1.0]:
+		for i in n:
+			var j := (i + 1) % n
+			var band := ground.lightened(0.07) if (i / 7) % 2 == 0 else ground.darkened(0.05)
+			_quad(st, i, j, (h + 1.5) * side, (h + 30.0) * side, 0.006, band)
+			var k := trap_kind[i]
+			if k > 0 and (trap_side[i] > 0) == (side > 0.0) and trap_width[i] > 0.5:
+				var w := trap_width[i]
+				var sub := 4
+				for s in sub:
+					var u0 := h + 3.0 + w * float(s) / float(sub)
+					var u1 := h + 3.0 + w * float(s + 1) / float(sub)
+					var base := Color(0.62, 0.50, 0.36) if k == 1 else Color(0.92, 0.75, 0.40)
+					var tone := base.lightened((_hash(i, s + 9) - 0.5) * 0.22)
+					_quad(st, i, j, u0 * side, u1 * side, 0.02, tone)
+				_quad(st, i, j, (h + 1.5) * side, (h + 3.0) * side, 0.018, Color(0.2, 0.2, 0.22))      # paved run-off before the trap
+	return st.commit()
+
+
+func _quad(st: SurfaceTool, i: int, j: int, ua: float, ub: float, ya: float, col: Color, yb := -99.0) -> void:
+	var y2 := ya if yb < -90.0 else yb
+	var a0 := samples[i] + right_at(i) * ua + Vector3(0, ya, 0)
+	var b0 := samples[i] + right_at(i) * ub + Vector3(0, y2, 0)
+	var a1 := samples[j] + right_at(j) * ua + Vector3(0, ya, 0)
+	var b1 := samples[j] + right_at(j) * ub + Vector3(0, y2, 0)
+	for v in [a0, a1, b1, a0, b1, b0]:
+		st.set_normal(Vector3.UP)
+		st.set_color(col)
+		st.add_vertex(v)
 
 
 func _build_meshes() -> void:
@@ -240,11 +384,9 @@ func _build_meshes() -> void:
 	det.begin(Mesh.PRIMITIVE_TRIANGLES)
 	_strip(det, -h + 0.3, -h + 0.6, 0.05, white, white)
 	_strip(det, h - 0.6, h - 0.3, 0.05, white, white)
-	_strip(det, -h - 1.2, -h, 0.05, red, white, 2)
-	_strip(det, h, h + 1.2, 0.05, red, white, 2)
 	var det_mesh := det.commit()
 
-	for m in [road_mesh, det_mesh]:
+	for m in [_road_hi(), det_mesh, _kerbs(), _surfaces()]:        # the simple road mesh is kept for collision only
 		var mi := MeshInstance3D.new()
 		mi.mesh = m
 		mi.material_override = road_material

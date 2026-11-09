@@ -72,6 +72,8 @@ func _ready() -> void:
 	_setup_input()
 	if "--graph" in args:         # test hook: open the principal's graph panel late in the race
 		_shots = [{"name": "graph", "rt": 125.0, "cam": 4, "graph": true}]
+	if "--trap-shot" in args:     # test hook: park the player's car in the first gravel/sand trap and take one picture
+		_shots = [{"name": "trap_chase", "rt": 4.0, "cam": 0}, {"name": "trap_tv", "rt": 4.5, "cam": 4}]
 	if "--shots-quick" in args:   # two shots only: chase + TV (used to preview circuits)
 		var prefix := ""
 		for a in args:
@@ -207,6 +209,16 @@ func _ready() -> void:
 		ghost.track = track
 		add_child(ghost)
 		hud.dash.ghost = ghost
+	if "--trap-shot" in args:
+		var best_i := 0
+		for i in track.samples.size():
+			if track.trap_width[i] > track.trap_width[best_i]:
+				best_i = i
+		for i in [best_i]:
+			if track.trap_kind[i] > 0:
+				var pos := track.samples[i] + track.right_at(i) * float(track.trap_side[i]) * (Track.WIDTH * 0.5 + 9.0)
+				race.player.car.global_transform = Transform3D(Car.facing(track.tangent_at(i)), pos + Vector3(0, 0.8, 0))
+				print("[trap] sample %d kind %d surface %s" % [i, track.trap_kind[i], Track.SURF_NAMES[track.surface_at(pos, i)]])
 	engineer.start()
 	_apply_quality(quality)
 	if "--bot" in args:   # keyboard-style test driver (see human_bot.gd)

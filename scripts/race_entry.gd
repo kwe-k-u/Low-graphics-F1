@@ -33,6 +33,8 @@ var stop_times: Array[float] = []       # stationary time of each pit stop
 var stop_len := 0.0
 var gap_hist: Array[float] = []         # seconds to the selected car, sampled every 2 s (+ = this car is ahead)
 var plan_goal := {}                     # Team Principal targets for this driver (see TargetTracker)
+var surface := 0             # Track.Surface under the car
+var dirt := 0.0             # 0..1 stones and dust on the tyres after leaving the track
 var tp_team := false        # Team Principal mode: this car belongs to the human principal (pit calls are theirs)
 var box := 0                # pit box / grid slot
 

@@ -487,8 +487,9 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 	e.total += d
 	e.last_idx = idx
 
-	var on_track := e.in_pit_sequence() \
-		or track.lateral_distance(e.car.global_position, idx) < Track.WIDTH * 0.5 + 0.5
+	var surf: int = Track.Surface.TRACK if e.in_pit_sequence() else track.surface_at(e.car.global_position, idx)
+	e.surface = surf
+	var on_track := surf <= Track.Surface.KERB
 	if not on_track and state == State.RACING:
 		e.offtrack_time += delta
 
@@ -499,11 +500,17 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 		var load := clampf(0.35 + lat / 30.0 + e.car.brake_in * 0.2 + e.car.throttle_in * 0.1, 0.2, 1.6)
 		if e.ai != null and not e.manual:
 			load *= 1.0 + (e.ai.pace - 1.0) * 5.0     # pushing chews tyres, conserving saves them
-		if not on_track:
-			load *= 1.5
+		load *= Track.SURF_WEAR[surf]
 		load *= e.wear_mult
 		e.tyres.update(delta, load, weather.wetness)
-	e.car.grip = e.tyres.grip_multiplier(weather.wetness, weather.grip) * (1.0 if on_track else 0.45) * e.car.grip_mult * (1.0 - 0.18 * e.damage)
+	# Surface: grass, gravel and sand cut grip and drag the car down; stones and dust cling to the tyres for a while afterwards.
+	if surf >= Track.Surface.GRASS:
+		e.dirt = maxf(e.dirt, 0.5 if surf == Track.Surface.GRASS else 1.0)
+		if racing and Track.SURF_DRAG[surf] > 0.0:
+			e.car.linear_velocity *= exp(-Track.SURF_DRAG[surf] * delta)
+	else:
+		e.dirt = move_toward(e.dirt, 0.0, delta / 6.0)
+	e.car.grip = e.tyres.grip_multiplier(weather.wetness, weather.grip) * Track.SURF_GRIP[surf] * (1.0 - 0.22 * e.dirt) * e.car.grip_mult * (1.0 - 0.18 * e.damage)
 	if state == State.RACING and not e.retired and not e.finished and e.reliability > 0.0:
 		_reliability(e, delta)
 

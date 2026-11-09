@@ -51,10 +51,12 @@ func _draw() -> void:
 		RaceEntry.Pit.SERVICE:
 			warn = "PIT STOP  %.1f" % maxf(p.pit_timer, 0.0)
 		_:
-			var on_track := track.lateral_distance(car.global_position, p.last_idx) < Track.WIDTH * 0.5 + 0.5
-			if not on_track and race.is_racing():
-				warn = "TRACK LIMITS"
+			if p.surface >= Track.Surface.GRASS and race.is_racing():
+				warn = ["", "", "OFF TRACK  -  GRASS", "GRAVEL TRAP  -  NO GRIP", "SAND TRAP  -  STUCK"][p.surface]
 				warn_col = UiStyle.RED
+			elif not (track.lateral_distance(car.global_position, p.last_idx) < Track.WIDTH * 0.5 + 0.5) and race.is_racing():
+				warn = "TRACK LIMITS"
+				warn_col = UiStyle.YELLOW
 			elif p.pit_request:
 				warn = "BOX BOX  -  %s" % TyreState.compound_name(p.next_compound).to_upper()
 				warn_col = UiStyle.PURPLE
