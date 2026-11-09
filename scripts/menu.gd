@@ -821,6 +821,8 @@ func _demo_shots(dir: String) -> void:
 	await _snap(dir, "g3_garage")
 	_show_mgr_drivers()
 	await _snap(dir, "g4_drivers")
+	_show_mgr_negotiation(2, 0)
+	await _snap(dir, "g4b_negotiation")
 	_show_mgr_staff()
 	await _snap(dir, "g5_staff")
 	for k in 3:
@@ -1110,16 +1112,8 @@ func _show_mgr_drivers() -> void:
 		for seat in 2:
 			var idx := i
 			var s := seat
-			var cur: Dictionary = t["drivers"][s]
-			var cost := m.signing_fee(d) + (m.buyout_cost(cur) if not cur.is_empty() else 0)
 			var pc := m.chemistry_if(d, seat)
-			var sb := _btn(h, "Seat %d $%s  chem %d" % [seat + 1, ManagerCareer.fmt(cost), int(pc)], func() -> void:
-				var e := m.sign_driver(idx, s)
-				if e == "":
-					m.save()
-					_show_mgr_drivers()
-				else:
-					_mgr_flash(e))
+			var sb := _btn(h, "Negotiate: seat %d  chem %d" % [seat + 1, int(pc)], func() -> void: _show_mgr_negotiation(idx, s))
 			sb.custom_minimum_size.y = 32.0
 	var back := _btn(v, "Back", _show_mgr_hub, 200)
 	_focus(back)
@@ -1270,3 +1264,86 @@ func _show_mgr_offers() -> void:
 		Game.in_manager_flow = false
 		_show_main(), 260)
 	_focus(first)
+
+
+
+func _show_mgr_negotiation(pool_idx: int, seat: int) -> void:
+	var m := Game.manager
+	var d: Dictionary = m.pool[pool_idx]
+	var cur: Dictionary = m.team()["drivers"][seat]
+	var v := _screen("NEGOTIATION  -  %s" % String(d["name"]).to_upper(), "Offer less than their asking wage and you may save money - or lose them. Two failed offers and they walk.")
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 16)
+	v.add_child(cols)
+	var info := _card(cols, "THE DRIVER", 360, Color(m.team()["color"]))
+	_label(info, String(d["name"]), 24)
+	_row(info, "Skill", "%d  (potential %d)" % [int(float(d["skill"]) * 100.0), int(float(d["pot"]) * 100.0)])
+	_row(info, "Age", str(int(d["age"])))
+	_row(info, "Ego", str(int(d.get("ego", 50))))
+	_row(info, "Teamwork", str(int(d.get("team", 50))))
+	_row(info, "Asking", "$%s / year" % ManagerCareer.fmt(int(d["wage"])))
+	var pc := m.chemistry_if(d, seat)
+	_row(info, "Chemistry", "%d  %s" % [int(pc), ManagerCareer.chem_label(pc)], UiStyle.GREEN if pc >= 55.0 else (UiStyle.YELLOW if pc >= 40.0 else UiStyle.RED))
+	if not cur.is_empty():
+		_row(info, "Replaces", "%s (buy-out $%s)" % [cur["name"], ManagerCareer.fmt(m.buyout_cost(cur))])
+	var ctl := _card(cols, "YOUR OFFER", 520)
+	var base := int(d["wage"])
+	_label(ctl, "Wage per year", 15, UiStyle.DIM)
+	var ask_label := _label(ctl, "", 22, UiStyle.YELLOW)
+	var slider := HSlider.new()
+	slider.min_value = base * 0.6
+	slider.max_value = base
+	slider.step = maxf(1000.0, base * 0.01)
+	slider.value = base
+	slider.custom_minimum_size = Vector2(440, 28)
+	ctl.add_child(slider)
+	_label(ctl, "Contract length", 15, UiStyle.DIM)
+	var years := OptionButton.new()
+	for n in ["1 season", "2 seasons", "3 seasons"]:
+		years.add_item(n)
+	years.select(int(d["years"]) - 1 if int(d["years"]) <= 3 else 1)
+	years.custom_minimum_size = Vector2(0, 42)
+	ctl.add_child(years)
+	var msg := _label(ctl, "", 16, UiStyle.TEXT)
+	msg.autowrap_mode = TextServer.AUTOWRAP_WORD
+	msg.custom_minimum_size = Vector2(440, 48)
+	var buttons := VBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 8)
+	ctl.add_child(buttons)
+	var update_label := func() -> void:
+		var chance := m.signing_chance(d, int(slider.value), years.selected + 1)
+		ask_label.text = "$%s   (%d%% of asking)   -   %d%% chance they accept" % [ManagerCareer.fmt(int(slider.value)), int(round(slider.value / base * 100.0)), int(round(chance * 100.0))]
+		ask_label.add_theme_color_override("font_color", UiStyle.GREEN if chance >= 0.8 else (UiStyle.YELLOW if chance >= 0.35 else UiStyle.RED))
+	slider.value_changed.connect(func(_v: float) -> void: update_label.call())
+	years.item_selected.connect(func(_i: int) -> void: update_label.call())
+	update_label.call()
+	var sign_it := func(wage: int, yrs: int) -> void:
+		var e := m.sign_driver(pool_idx, seat, wage, yrs)
+		if e == "":
+			m.save()
+			_show_mgr_drivers()
+		else:
+			msg.text = e
+			msg.add_theme_color_override("font_color", UiStyle.RED)
+	var show_buttons: Callable
+	show_buttons = func(result: Dictionary) -> void:
+		for b in buttons.get_children():
+			buttons.remove_child(b)
+			b.queue_free()
+		var status := String(result.get("status", ""))
+		if status == "accepted" or status == "counter":
+			_btn(buttons, "%s: $%s x %d season(s)  (signing fee $%s)" % ["Sign" if status == "accepted" else "Accept their counter", ManagerCareer.fmt(int(result["wage"])), int(result["years"]), ManagerCareer.fmt(int(result["wage"]) / 2)],
+				func() -> void: sign_it.call(int(result["wage"]), int(result["years"])))
+		elif status == "withdrawn":
+			m.pool.remove_at(pool_idx)
+			m.save()
+			_btn(buttons, "Back to the drivers", _show_mgr_drivers)
+			return
+		var propose := _btn(buttons, "Make offer", func() -> void:
+			var r := m.negotiate_driver(pool_idx, int(slider.value), years.selected + 1)
+			msg.text = String(r["message"])
+			msg.add_theme_color_override("font_color", {"accepted": UiStyle.GREEN, "counter": UiStyle.YELLOW}.get(r["status"], UiStyle.RED))
+			show_buttons.call(r))
+		_btn(buttons, "Back", _show_mgr_drivers)
+		propose.call_deferred("grab_focus")
+	show_buttons.call({})

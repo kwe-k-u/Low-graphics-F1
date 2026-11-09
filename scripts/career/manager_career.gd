@@ -511,23 +511,73 @@ func buyout_cost(d: Dictionary) -> int:
 	return int(int(d["wage"]) * 0.5 * int(d["years"]))
 
 
-## Sign a free agent into a seat (0/1). The driver already there leaves (and is paid off if still under contract).
-func sign_driver(pool_idx: int, seat: int) -> String:
+## How much weight your standing carries with a driver: reputation, the board's trust and how good the team is.
+func negotiation_leverage() -> float:
+	var rank_bonus := (float(teams.size() - strength_rank(player_team)) / maxf(float(teams.size() - 1), 1.0)) * 0.3
+	return clampf(reputation / 100.0 * 0.45 + (board - 50.0) / 100.0 * 0.25 + rank_bonus + 0.1, 0.0, 1.0)
+
+
+## The least a driver will accept per year for `years` seasons: below their asking wage by your leverage, up with their ego,
+## down a little for a longer (more secure) deal.
+func driver_floor(d: Dictionary, years: int) -> int:
+	var f := float(d["wage"]) * (0.92 - 0.25 * negotiation_leverage()) * (1.0 + (float(d.get("ego", 50)) - 50.0) / 1000.0) * (1.02 - 0.03 * years)
+	return mini(int(f / 1000.0) * 1000, int(d["wage"]))
+
+
+## Probability that the driver accepts `offer` per year. Shown live on the negotiation screen; negotiate_driver rolls against it.
+func signing_chance(d: Dictionary, offer: int, years: int) -> float:
+	var wage := float(d["wage"])
+	if float(offer) >= wage:
+		return 1.0
+	var floor_w := float(driver_floor(d, years))
+	if float(offer) >= floor_w:
+		return clampf(1.0 - 0.45 * (wage - float(offer)) / maxf(wage - floor_w, 1.0), 0.55, 1.0)
+	return clampf(0.55 - (floor_w - float(offer)) / floor_w * 5.0, 0.0, 0.55)
+
+
+## Returns {status: accepted|counter|rejected|withdrawn, wage, years, chance, message}. A second failed attempt and the driver walks away.
+func negotiate_driver(pool_idx: int, offer: int, years: int, roll := -1.0) -> Dictionary:
+	var d: Dictionary = pool[pool_idx]
+	var chance := signing_chance(d, offer, years)
+	if offer >= int(d["wage"]):
+		return {"status": "accepted", "wage": int(d["wage"]), "years": years, "chance": 1.0, "message": "Deal. I'm happy to sign."}
+	if roll < 0.0:
+		roll = randf()
+	if roll <= chance:
+		return {"status": "accepted", "wage": offer, "years": years, "chance": chance, "message": "It's less than I wanted, but I believe in this team."}
+	if chance > 0.0 and roll <= chance + 0.3:
+		var counter := maxi(int((offer + int(d["wage"])) / 2000.0) * 1000, driver_floor(d, years))
+		return {"status": "counter", "wage": mini(counter, int(d["wage"])), "years": years, "chance": chance,
+			"message": "I can meet you at $%s a year." % fmt(mini(counter, int(d["wage"])))}
+	d["_fails"] = int(d.get("_fails", 0)) + 1
+	if int(d["_fails"]) >= 2:
+		return {"status": "withdrawn", "wage": 0, "years": 0, "chance": chance, "message": "We're too far apart. I'll look elsewhere."}
+	return {"status": "rejected", "wage": 0, "years": years, "chance": chance, "message": "That's an insult. One more offer, and I walk."}
+
+
+## Sign a free agent into a seat (0/1) at the agreed wage and length (default: their asking terms). The driver already there
+## leaves (and is paid off if still under contract).
+func sign_driver(pool_idx: int, seat: int, wage := -1, years := -1) -> String:
 	if pool_idx < 0 or pool_idx >= pool.size() or seat < 0 or seat > 1:
 		return "Invalid choice."
 	var d: Dictionary = pool[pool_idx]
 	var old: Dictionary = team()["drivers"][seat]
-	var cost := signing_fee(d) + (buyout_cost(old) if not old.is_empty() else 0)
+	var agreed := int(d["wage"]) if wage < 0 else wage
+	var cost := agreed / 2 + (buyout_cost(old) if not old.is_empty() else 0)
 	if money < cost:
 		return "You can't afford $%s." % fmt(cost)
 	money -= cost
 	pool.remove_at(pool_idx)
+	d["wage"] = agreed
+	if years > 0:
+		d["years"] = years
+	d.erase("_fails")
 	team()["drivers"][seat] = d
 	driver_pts[d["name"]] = int(driver_pts.get(d["name"], 0))
 	if not old.is_empty():
 		old["years"] = 1
 		pool.append(old)
-	news.append("Signed %s for %s per year." % [d["name"], "$" + fmt(int(d["wage"]))])
+	news.append("Signed %s for %s per year." % [d["name"], "$" + fmt(agreed)])
 	return ""
 
 

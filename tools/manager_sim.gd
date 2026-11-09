@@ -141,6 +141,7 @@ func _init() -> void:
 						wins[i] += 1
 				total += 1
 	print("== F1 constructors' titles by original car slot (best..worst), %d seasons: %s" % [total, wins])
+	_negotiation_check()
 	m_save_check()
 	quit()
 
@@ -154,3 +155,36 @@ func m_save_check() -> void:
 	var b := ManagerCareer.load_saved()
 	print("== save/load ok: ", b != null and b.season == m.season and b.team()["research"]["done"].size() == m.team()["research"]["done"].size() and b.team()["research"]["active"].size() == m.team()["research"]["active"].size())
 	ManagerCareer.delete_save()
+
+
+func _negotiation_check() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9
+	var bad := 0
+	var m := ManagerCareer.new_game("Neg", 1, 2)
+	for k in 6:
+		m.record_race(m.sim_race())
+	m.money = 50000000
+	print("== driver negotiation (leverage %.2f)" % m.negotiation_leverage())
+	for frac in [1.0, 0.95, 0.85, 0.75, 0.6]:
+		for yrs in [1, 3]:
+			var d: Dictionary = m.pool[0]
+			var offer := int(float(d["wage"]) * frac / 1000.0) * 1000
+			var shown := m.signing_chance(d, offer, yrs)
+			var acc := 0
+			for i in 3000:
+				d.erase("_fails")
+				if m.negotiate_driver(0, offer, yrs, rng.randf())["status"] == "accepted":
+					acc += 1
+			var emp := float(acc) / 3000.0
+			if absf(emp - shown) > 0.03:
+				bad += 1
+			print("   offer %3d%% of asking, %dy: shown %3d%%  empirical %3d%%" % [int(frac * 100), yrs, int(shown * 100), int(emp * 100)])
+	var d2: Dictionary = m.pool[0]
+	var res := m.negotiate_driver(0, int(d2["wage"]), 2)
+	var name: String = d2["name"]
+	var before := m.money
+	m.sign_driver(0, 0, int(res["wage"]), int(res["years"]))
+	var signed: Dictionary = m.team()["drivers"][0]
+	var ok: bool = signed["name"] == name and int(signed["wage"]) == int(res["wage"]) and int(signed["years"]) == int(res["years"])
+	print("   signed contract equals the agreed deal: %s; fee paid $%s; mismatches: %d" % [ok, ManagerCareer.fmt(before - m.money), bad])
