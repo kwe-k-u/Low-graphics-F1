@@ -38,6 +38,11 @@ func _ready() -> void:
 	if "--tp-test" in args:
 		Game.start_tp_race.call_deferred(1, 0, 0, 6)
 		return
+	if "--manager-test" in args:
+		Game.manager = ManagerCareer.new_game("Test Principal", 2, 3)
+		Game.in_manager_flow = true
+		Game.start_manager_race.call_deferred()
+		return
 	if "--career-test" in args:
 		Game.career = Career.new_game("Test Driver", Career.starting_offers()[0])
 		Game.in_career_flow = true
@@ -47,7 +52,9 @@ func _ready() -> void:
 		if a in ["--selftest", "--bot", "--solo", "--storm", "--bench", "--ai-debug"] or a.begins_with("--shots=") or a.begins_with("--circuit=") or a.begins_with("--storm-at="):
 			Game.start_quick_race.call_deferred(-1, 0)
 			return
-	if Game.in_career_flow and Game.career != null:
+	if Game.in_manager_flow and Game.manager != null:
+		_route_manager()
+	elif Game.in_career_flow and Game.career != null:
 		_route_career()
 	else:
 		_show_main()
@@ -165,6 +172,7 @@ func _focus(b: Control) -> void:
 
 func _show_main() -> void:
 	Game.in_career_flow = false
+	Game.in_manager_flow = false
 	var v := _screen("APEX ACADEMY", "Rise from the academy to the top step of the podium.")
 	v.add_theme_constant_override("separation", 10)
 	var sp := Control.new()
@@ -189,8 +197,23 @@ func _show_main() -> void:
 			_summary_seen = false
 			_route_career())
 	var nb := _btn(col, "New career", _show_new_career)
+	var mgr_first: Button = null
+	if ManagerCareer.has_save():
+		var mc := ManagerCareer.load_saved()
+		var mlabel := "Continue manager career" if mc == null else "Continue manager career  -  %s, season %d, %s round %d/%d" % [
+			mc.team()["name"], mc.season, mc.series()["short"], mini(mc.round_idx + 1, mc.rounds_total()), mc.rounds_total()]
+		mgr_first = _btn(col, mlabel, func() -> void:
+			var loaded := ManagerCareer.load_saved()
+			if loaded == null:
+				_say("That save could not be read.")
+				return
+			Game.manager = loaded
+			Game.in_manager_flow = true
+			Game.last_mgr_result = {}
+			_route_manager())
+	_btn(col, "New manager career (team principal)", _show_mgr_new)
 	_btn(col, "Quick race", _show_quick)
-	_btn(col, "Team Principal mode", _show_tp)
+	_btn(col, "Team Principal - single race", _show_tp)
 	_btn(col, "Car setup", func() -> void: _setup_menu.show_menu(Game.setup))
 	_btn(col, "Quit", func() -> void: get_tree().quit())
 	_focus(first if first != null else nb)
@@ -777,7 +800,432 @@ func _demo_shots(dir: String) -> void:
 	var target: Dictionary = c.offers[c.offers.size() - 1]
 	_show_negotiation(target)
 	await _snap(dir, "m7_negotiation")
+	var mg := ManagerCareer.new_game("Alex Mercer", 1, 3)
+	Game.manager = mg
+	Game.in_manager_flow = true
+	_show_mgr_new()
+	await _snap(dir, "g1_new")
+	_show_mgr_hub()
+	await _snap(dir, "g2_hub")
+	mg.money = 3000000
+	_show_mgr_garage()
+	await _snap(dir, "g3_garage")
+	_show_mgr_drivers()
+	await _snap(dir, "g4_drivers")
+	_show_mgr_staff()
+	await _snap(dir, "g5_staff")
+	for k in 3:
+		mg.record_race(mg.sim_race())
+	Game.last_mgr_result = mg.race_log[mg.race_log.size() - 1]
+	_show_mgr_result()
+	await _snap(dir, "g6_result")
+	Game.last_mgr_result = {}
+	_show_mgr_standings()
+	await _snap(dir, "g7_standings")
+	mg.record_race(mg.sim_race())
+	mg.record_race(mg.sim_race())
+	mg.board = 80.0
+	mg.reputation = 40.0
+	mg.offers.clear()
+	mg._make_promotion_offers()
+	_show_mgr_season_end()
+	await _snap(dir, "g8_season_end")
+	_show_mgr_history()
+	await _snap(dir, "g9_history")
+	mg.sacked = true
+	mg._make_offers_after_sack()
+	_show_mgr_offers()
+	await _snap(dir, "g10_offers")
+	Game.manager = null
+	Game.in_manager_flow = false
 	_setup_menu.show_menu(Game.setup)
 	_setup_menu.selected = 0
 	await _snap(dir, "m8_setup")
 	get_tree().quit()
+
+
+# ---------------------------------------------------------------- manager career (team principal)
+
+var _mgr_msg: Label = null
+
+
+func _route_manager() -> void:
+	var m := Game.manager
+	if not Game.last_mgr_result.is_empty():
+		_show_mgr_result()
+	elif m.phase == "offers":
+		_show_mgr_offers()
+	elif m.phase == "season_end":
+		_show_mgr_season_end()
+	else:
+		_show_mgr_hub()
+
+
+func _mgr_flash(text: String, good := false) -> void:
+	if _mgr_msg != null and is_instance_valid(_mgr_msg):
+		_mgr_msg.text = text
+		_mgr_msg.add_theme_color_override("font_color", UiStyle.GREEN if good else UiStyle.RED)
+
+
+func _show_mgr_new() -> void:
+	var v := _screen("MANAGER CAREER", "Take over a team. Run both cars on race day, then build the team between races: budget, car, drivers, staff.")
+	_label(v, "Your name", 15, UiStyle.DIM)
+	var name_edit := LineEdit.new()
+	name_edit.text = "Alex Mercer"
+	name_edit.max_length = 22
+	name_edit.custom_minimum_size = Vector2(360, 44)
+	v.add_child(name_edit)
+	_label(v, "Championship", 15, UiStyle.DIM)
+	var ser := OptionButton.new()
+	ser.add_item("Formula 2  -  smaller budgets, a chance to be promoted")
+	ser.add_item("Formula 1  -  the pinnacle, big money and big pressure")
+	ser.custom_minimum_size = Vector2(560, 42)
+	v.add_child(ser)
+	_label(v, "Team (best car first)", 15, UiStyle.DIM)
+	var tm := OptionButton.new()
+	tm.custom_minimum_size = Vector2(560, 42)
+	v.add_child(tm)
+	var info := _label(v, "", 16, UiStyle.YELLOW)
+	var fill := func() -> void:
+		tm.clear()
+		for t in SeriesData.TEAMS[ser.selected + 1]:
+			tm.add_item(t[0])
+		tm.select(tm.item_count - 1)
+	var describe := func() -> void:
+		var si := ser.selected + 1
+		var qn := SeriesData.team_qn(si, tm.selected)
+		var e := ManagerCareer.econ(si)
+		info.text = "Car quality %d%%   |   starting budget $%s   |   %s" % [int(qn * 100.0), ManagerCareer.fmt(int(e["start"])), "a title contender" if tm.selected == 0 else ("a midfield team" if tm.selected < tm.item_count - 1 else "a back-marker: low expectations, little money to waste")]
+	fill.call()
+	describe.call()
+	ser.item_selected.connect(func(_i: int) -> void:
+		fill.call()
+		describe.call())
+	tm.item_selected.connect(func(_i: int) -> void: describe.call())
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	v.add_child(row)
+	var go := _btn(row, "Start career", func() -> void:
+		Game.manager = ManagerCareer.new_game(name_edit.text.strip_edges() if name_edit.text.strip_edges() != "" else "Principal", ser.selected + 1, tm.selected)
+		Game.in_manager_flow = true
+		Game.manager.save()
+		_route_manager(), 220)
+	_btn(row, "Back", _show_main, 140)
+	_focus(go)
+
+
+func _show_mgr_hub() -> void:
+	var m := Game.manager
+	var t := m.team()
+	var v := _screen("%s  -  %s" % [String(t["name"]).to_upper(), String(m.series()["name"]).to_upper()],
+		"Season %d, round %d of %d   |   principal %s" % [m.season, m.round_idx + 1, m.rounds_total(), m.manager_name])
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 16)
+	v.add_child(cols)
+
+	var c1 := _card(cols, "YOUR TEAM", 380, Color(t["color"]))
+	_row(c1, "Budget", "$" + ManagerCareer.fmt(m.money), UiStyle.GREEN if m.money > 0 else UiStyle.RED)
+	_row(c1, "Reputation", "%d" % int(m.reputation))
+	var brow := _row(c1, "Board", "%d%%" % int(m.board), UiStyle.GREEN if m.board >= 50.0 else (UiStyle.YELLOW if m.board > 30.0 else UiStyle.RED))
+	_row(c1, "Target", "Finish P%d or better" % m.objective, UiStyle.YELLOW)
+	_row(c1, "Standing", "P%d (strength says P%d)" % [m.player_rank(), m.strength_rank(m.player_team)])
+	_label(c1, "CAR", 13, UiStyle.ACCENT)
+	for k in ManagerCareer.KINDS:
+		var lvl := int(t["dev"][k])
+		var h := HBoxContainer.new()
+		c1.add_child(h)
+		var l := _label(h, String(ManagerCareer.KINDS[k]).split(" ")[0], 15, UiStyle.DIM)
+		l.custom_minimum_size = Vector2(96, 0)
+		h.add_child(UiTheme.make_bar(float(lvl) / ManagerCareer.MAX_DEV, Color(t["color"]).lightened(0.25), 150))
+		_label(h, "  Lv %d" % lvl, 15)
+	_label(c1, "DRIVERS", 13, UiStyle.ACCENT)
+	for seat in 2:
+		var d: Dictionary = t["drivers"][seat]
+		if d.is_empty():
+			_label(c1, "Seat %d: EMPTY - sign a driver" % (seat + 1), 15, UiStyle.RED)
+		else:
+			_label(c1, "%s  skill %d  age %d  %dy" % [d["name"], int(float(d["skill"]) * 100.0), int(d["age"]), int(d["years"])], 15)
+
+	var c2 := _card(cols, "NEXT RACE", 420)
+	_label(c2, "Round %d: %s" % [m.round_idx + 1, m.venue()], 20, UiStyle.TEXT)
+	var preview := CircuitPreview.new()
+	preview.custom_minimum_size = Vector2(380, 210)
+	c2.add_child(preview)
+	preview.circuit_idx = m.circuit_for_round()
+	_label(c2, "Race length", 14, UiStyle.DIM)
+	var lap := OptionButton.new()
+	for n in ["Rookie  -  short race", "Racer  -  half distance", "Tournament  -  full distance"]:
+		lap.add_item(n)
+	lap.select(Game.lap_level)
+	lap.item_selected.connect(func(i: int) -> void:
+		Game.lap_level = i
+		Game.save_prefs())
+	c2.add_child(lap)
+	var ready := m.seats_filled()
+	var go := _btn(c2, "Race weekend - take the pit wall", func() -> void: Game.start_manager_race(), 0, not ready)
+	_btn(c2, "Simulate the race", func() -> void:
+		var res := m.record_race(m.sim_race())
+		m.save()
+		Game.last_mgr_result = res
+		_route_manager(), 0, not ready)
+	if not ready:
+		_label(c2, "Fill both driver seats first.", 14, UiStyle.RED)
+
+	var c3 := _card(cols, "CONSTRUCTORS", 300)
+	_standings(c3, m.team_table())
+	_label(c3, "NEWS", 13, UiStyle.ACCENT)
+	for i in range(maxi(m.news.size() - 3, 0), m.news.size()):
+		var nl := _label(c3, m.news[i], 13, UiStyle.DIM)
+		nl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		nl.custom_minimum_size = Vector2(280, 0)
+
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 10)
+	v.add_child(bar)
+	_btn(bar, "Car development", _show_mgr_garage)
+	_btn(bar, "Drivers", _show_mgr_drivers)
+	_btn(bar, "Staff", _show_mgr_staff)
+	_btn(bar, "Standings", _show_mgr_standings)
+	_btn(bar, "History", _show_mgr_history)
+	_btn(bar, "Main menu", func() -> void:
+		m.save()
+		_show_main())
+	brow.tooltip_text = "Confidence drops when you miss expectations or run out of money. Below %d%% you are sacked." % int(ManagerCareer.SACK_AT)
+	_focus(go if ready else bar.get_child(1))
+
+
+func _show_mgr_garage() -> void:
+	var m := Game.manager
+	var t := m.team()
+	var v := _screen("CAR DEVELOPMENT  -  %s" % t["name"], "Each level adds 1.2%% to that system. A good race engineer makes development cheaper. Rivals develop too.")
+	_label(v, "Budget: $%s     Car rating %d     Rank by strength P%d" % [ManagerCareer.fmt(m.money), int(m.car_rating(t) * 100.0), m.strength_rank(m.player_team)], 20, UiStyle.YELLOW)
+	_mgr_msg = _label(v, "", 16, UiStyle.GREEN)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	v.add_child(row)
+	for k in ManagerCareer.KINDS:
+		var kind: String = k
+		var card := _card(row, String(ManagerCareer.KINDS[kind]).to_upper(), 330, Color(t["color"]))
+		var lvl := int(t["dev"][kind])
+		card.add_child(UiTheme.make_bar(float(lvl) / ManagerCareer.MAX_DEV, Color(t["color"]).lightened(0.25), 280))
+		_label(card, "Level %d of %d   (+%.1f%%)" % [lvl, ManagerCareer.MAX_DEV, lvl * ManagerCareer.DEV_STEP * 100.0], 16)
+		if lvl >= ManagerCareer.MAX_DEV:
+			_label(card, "Fully developed", 16, UiStyle.GREEN)
+		else:
+			_btn(card, "Upgrade  -  $%s" % ManagerCareer.fmt(m.upgrade_cost(kind)), func() -> void:
+				if m.buy_upgrade(kind):
+					m.save()
+					_show_mgr_garage()
+					_mgr_flash("Upgraded.", true)
+				else:
+					_mgr_flash("Not enough budget."), 0, not m.can_upgrade(kind))
+	var back := _btn(v, "Back", _show_mgr_hub, 200)
+	_focus(back)
+
+
+func _driver_line(parent: Control, d: Dictionary) -> void:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 14)
+	parent.add_child(h)
+	var n := _label(h, String(d["name"]), 16)
+	n.custom_minimum_size = Vector2(170, 0)
+	_label(h, "skill %d" % int(float(d["skill"]) * 100.0), 15, UiStyle.TEXT)
+	_label(h, "potential %d" % int(float(d["pot"]) * 100.0), 15, UiStyle.DIM)
+	_label(h, "age %d" % int(d["age"]), 15, UiStyle.DIM)
+	_label(h, "$%s/yr" % ManagerCareer.fmt(int(d["wage"])), 15, UiStyle.DIM)
+
+
+func _show_mgr_drivers() -> void:
+	var m := Game.manager
+	var t := m.team()
+	var v := _screen("DRIVERS  -  %s" % t["name"], "Two seats. Young drivers grow towards their potential (faster with a good coach); veterans fade. Contracts run out.")
+	_label(v, "Budget: $%s" % ManagerCareer.fmt(m.money), 20, UiStyle.YELLOW)
+	_mgr_msg = _label(v, "", 16, UiStyle.GREEN)
+	_label(v, "YOUR DRIVERS", 13, UiStyle.ACCENT)
+	for seat in 2:
+		var d: Dictionary = t["drivers"][seat]
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 12)
+		v.add_child(h)
+		if d.is_empty():
+			_label(h, "Seat %d: empty" % (seat + 1), 16, UiStyle.RED)
+		else:
+			_driver_line(h, d)
+			_label(h, "%dy left" % int(d["years"]), 15, UiStyle.DIM)
+			var s := seat
+			_btn(h, "Extend 2y  ($%s)" % ManagerCareer.fmt(int(d["wage"]) / 4), func() -> void:
+				var e := m.extend_driver(s)
+				if e == "":
+					m.save()
+					_show_mgr_drivers()
+				else:
+					_mgr_flash(e))
+	_label(v, "FREE AGENTS", 13, UiStyle.ACCENT)
+	for i in m.pool.size():
+		var d: Dictionary = m.pool[i]
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 12)
+		v.add_child(h)
+		_driver_line(h, d)
+		for seat in 2:
+			var idx := i
+			var s := seat
+			var cur: Dictionary = t["drivers"][s]
+			var cost := m.signing_fee(d) + (m.buyout_cost(cur) if not cur.is_empty() else 0)
+			var sb := _btn(h, "Seat %d  ($%s)" % [seat + 1, ManagerCareer.fmt(cost)], func() -> void:
+				var e := m.sign_driver(idx, s)
+				if e == "":
+					m.save()
+					_show_mgr_drivers()
+				else:
+					_mgr_flash(e))
+			sb.custom_minimum_size.y = 32.0
+	var back := _btn(v, "Back", _show_mgr_hub, 200)
+	_focus(back)
+
+
+func _show_mgr_staff() -> void:
+	var m := Game.manager
+	var v := _screen("STAFF  -  %s" % m.team()["name"], "You are the principal. Hire a race engineer (cheaper development) and a driver coach (faster driver growth). E = experience, J = judgment.")
+	_label(v, "Budget: $%s     your own principal rating: E%d J%d (grows each season)" % [ManagerCareer.fmt(m.money), int(m.staff["principal"]["exp"]), int(m.staff["principal"]["judg"])], 18, UiStyle.YELLOW)
+	_mgr_msg = _label(v, "", 16, UiStyle.GREEN)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	v.add_child(row)
+	for role in ManagerCareer.DRIVER_ROLES:
+		var r: String = role
+		var card := _card(row, String(Staff.ROLE_TITLES[r]).to_upper(), 372)
+		var cur: Dictionary = m.staff.get(r, {})
+		if cur.is_empty():
+			_label(card, "None hired (a free, mediocre default)", 14, UiStyle.DIM)
+		else:
+			_label(card, "%s  E%d J%d  $%s/yr" % [cur["name"], int(cur["exp"]), int(cur["judg"]), ManagerCareer.fmt(int(cur["salary"]))], 15, UiStyle.GREEN)
+			_btn(card, "Release", func() -> void:
+				m.release_staff(r)
+				m.save()
+				_show_mgr_staff())
+		for cand in Staff.pool(r, m.season, m.series_idx):
+			var c: Dictionary = cand
+			var scaled := c.duplicate()
+			scaled["salary"] = int(int(c["salary"]) * float(ManagerCareer.econ(m.series_idx)["sponsor"]) / 250000.0 * 0.4)
+			_btn(card, "%s  E%d J%d  $%s/yr" % [c["name"], int(c["exp"]), int(c["judg"]), ManagerCareer.fmt(int(scaled["salary"]))], func() -> void:
+				m.hire(r, scaled)
+				m.save()
+				_show_mgr_staff())
+	var back := _btn(v, "Back", _show_mgr_hub, 200)
+	_focus(back)
+
+
+func _show_mgr_standings() -> void:
+	var m := Game.manager
+	var v := _screen("STANDINGS  -  SEASON %d" % m.season, "After %d of %d rounds" % [m.round_idx, m.rounds_total()])
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 24)
+	v.add_child(row)
+	var a := _card(row, "DRIVERS", 420)
+	_standings(a, m.driver_table())
+	var b := _card(row, "CONSTRUCTORS", 380)
+	_standings(b, m.team_table())
+	var back := _btn(v, "Back", _show_mgr_hub, 200)
+	_focus(back)
+
+
+func _show_mgr_history() -> void:
+	var m := Game.manager
+	var v := _screen("HISTORY  -  %s" % m.manager_name, "Your seasons and recent races.")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 24)
+	v.add_child(row)
+	var a := _card(row, "SEASONS", 520)
+	if m.history.is_empty():
+		_label(a, "No season completed yet.", 15, UiStyle.DIM)
+	for h in m.history:
+		var s: Dictionary = h
+		_label(a, "S%d  %s  P%d (target P%d)  %d pts  - %s" % [s["season"], SeriesData.series(int(s["series"]))["short"], s["rank"], s["objective"], s["points"], s["verdict"]],
+			15, UiStyle.GREEN if int(s["rank"]) <= int(s["objective"]) else UiStyle.TEXT)
+		_label(a, "      %s  |  champions: %s" % [s["team"], s["champion"]], 13, UiStyle.DIM)
+	var b := _card(row, "RECENT RACES", 460)
+	for i in range(maxi(m.race_log.size() - 10, 0), m.race_log.size()):
+		var r: Dictionary = m.race_log[i]
+		var pos: Array = r["pos"]
+		var ps := " / ".join(pos.map(func(p: Variant) -> String: return "P%d" % int(p) if int(p) > 0 else "DNF"))
+		_label(b, "S%d R%d  %s  %s  %d pts" % [r["season"], r["round"], String(r["venue"]).left(14), ps, r["points"]], 14)
+	var back := _btn(v, "Back", _show_mgr_hub, 200)
+	_focus(back)
+
+
+func _show_mgr_result() -> void:
+	var m := Game.manager
+	var r := Game.last_mgr_result
+	var v := _screen("RACE REPORT  -  %s" % String(r.get("venue", "")).to_upper(), "Season %d, round %d" % [int(r["season"]), int(r["round"])])
+	var card := _card(v, "RESULT", 600)
+	var pos: Array = r["pos"]
+	_row(card, "Cars", " / ".join(pos.map(func(p: Variant) -> String: return "P%d" % int(p) if int(p) > 0 else "DNF")), UiStyle.TEXT)
+	_row(card, "Points", "%d   (team ranked P%d this race; expected P%d)" % [int(r["points"]), int(r["team_rank"]), int(r["expected"])], UiStyle.YELLOW)
+	_row(card, "Income", "+$%s" % ManagerCareer.fmt(int(r["income"])), UiStyle.GREEN)
+	_row(card, "Costs", "-$%s   (wages and running costs)" % ManagerCareer.fmt(int(r["cost"])), UiStyle.RED)
+	var bd := float(r["board"])
+	_row(card, "Board", "%+.0f  (now %d%%)" % [bd, int(m.board)], UiStyle.GREEN if bd >= 0.0 else UiStyle.RED)
+	_label(v, "CONSTRUCTORS", 13, UiStyle.ACCENT)
+	var tt := m.team_table()
+	var shown: Array[Dictionary] = []
+	shown.assign(tt.slice(0, 5))
+	_standings(v, shown)
+	var go := _btn(v, "Continue", func() -> void:
+		Game.last_mgr_result = {}
+		_route_manager(), 240)
+	_focus(go)
+
+
+func _show_mgr_season_end() -> void:
+	var m := Game.manager
+	var h: Dictionary = m.history[m.history.size() - 1]
+	var v := _screen("SEASON %d COMPLETE" % h["season"], "%s  |  %s" % [SeriesData.series(int(h["series"]))["name"], h["team"]])
+	var good := int(h["rank"]) <= int(h["objective"])
+	var card := _card(v, "BOARD REVIEW", 680, UiStyle.GREEN if good else UiStyle.RED)
+	_label(card, "%s: finished P%d, the board wanted P%d or better." % [h["verdict"], h["rank"], h["objective"]], 20, UiStyle.GREEN if good else UiStyle.YELLOW)
+	_row(card, "Points", "%d   (constructors' champions: %s)" % [h["points"], h["champion"]])
+	_row(card, "Budget", "$%s   (+$%s season bonus)" % [ManagerCareer.fmt(m.money), ManagerCareer.fmt(int(h["bonus"]))])
+	_row(card, "Board", "%d%% confidence" % int(m.board), UiStyle.GREEN if m.board >= 50.0 else UiStyle.YELLOW)
+	_row(card, "Reputation", "%d" % int(m.reputation))
+	var first: Button = null
+	if not m.offers.is_empty():
+		_label(v, "A bigger job is on offer:", 18, UiStyle.YELLOW)
+		for o in m.offers:
+			var offer: Dictionary = o
+			var b := _btn(v, "Take over %s  (%s)" % [offer["name"], SeriesData.series(int(offer["series"]))["short"]], func() -> void:
+				m.take_offer(offer)
+				m.save()
+				_show_mgr_hub(), 520)
+			if first == null:
+				first = b
+			_label(v, String(offer["reason"]), 13, UiStyle.DIM)
+	var cont := _btn(v, "Stay at %s - start season %d" % [h["team"], m.season + 1], func() -> void:
+		m.offers.clear()
+		m.start_next_season()
+		m.save()
+		_show_mgr_hub(), 520)
+	_focus(first if first != null else cont)
+
+
+func _show_mgr_offers() -> void:
+	var m := Game.manager
+	var v := _screen("DISMISSED", "The board lost faith in you. Your reputation takes a hit - but other teams still want a principal.")
+	var first: Button = null
+	for o in m.offers:
+		var offer: Dictionary = o
+		var card := _card(v, "JOB OFFER", 620, Color(offer["color"]))
+		_label(card, String(offer["name"]), 22)
+		_label(card, String(offer["reason"]), 14, UiStyle.DIM)
+		var b := _btn(card, "Accept", func() -> void:
+			m.take_offer(offer)
+			m.save()
+			_show_mgr_hub(), 200)
+		if first == null:
+			first = b
+	_btn(v, "Retire to the main menu", func() -> void:
+		ManagerCareer.delete_save()
+		Game.manager = null
+		Game.in_manager_flow = false
+		_show_main(), 260)
+	_focus(first)

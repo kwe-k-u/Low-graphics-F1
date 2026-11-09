@@ -8,6 +8,9 @@ const RACE_SCENE := "res://main.tscn"
 var setup := CarSetup.new()
 var career: Career
 var pending := {}                # race config for the next race scene; empty = a default quick race
+var manager: ManagerCareer = null  # the Team Principal career, if one is loaded
+var in_manager_flow := false
+var last_mgr_result := {}
 var in_career_flow := false      # true while the player is inside a career (menu returns to the hub)
 var last_result := {}            # summary of the last recorded career race, shown on the results panel
 
@@ -29,6 +32,8 @@ func _ready() -> void:
 
 ## Staff member for a role: the career's hire, or the team's free default (a quick race uses a middling one).
 func staff_for(role: String) -> Dictionary:
+	if manager != null and in_manager_flow and manager.staff.has(role):
+		return manager.staff[role]
 	if career != null and career.staff.has(role):
 		return career.staff[role]
 	var d := Staff.default_member(role)
@@ -65,6 +70,20 @@ func start_tp_race(team_idx := 0, weather := -1, level := 0, circuit := 6) -> vo
 	pending = {"mode": "tp", "grid": TpMode.grid(team_idx, randi() % 1000), "laps": Circuits.laps_for(circuit, 5, level), "weather": weather,
 		"circuit": circuit, "venue": Circuits.get_circuit(circuit)["name"], "team": SeriesData.TEAMS[2][team_idx][0]}
 	_go(RACE_SCENE)
+
+
+func start_manager_race() -> void:
+	in_manager_flow = true
+	pending = manager.race_config(lap_level)
+	_go(RACE_SCENE)
+
+
+## Called once when a manager-career race is classified.
+func record_manager_race(order: Array[Dictionary]) -> void:
+	if manager == null or pending.get("mode", "") != "manager":
+		return
+	last_mgr_result = manager.record_race(order)
+	manager.save()
 
 
 func start_career_race() -> void:

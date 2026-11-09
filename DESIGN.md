@@ -138,3 +138,12 @@ templates (Editor > Manage Export Templates) and use the "Windows Desktop" prese
   surveyed data. F3 races the fictional tracks; F2 / F1 race the real ones. F2 and F1 run 5 teams x 2 drivers (10 cars).
 - **Driving aids**: live-coloured racing line (red brake / yellow lift / green throttle for the car's current speed), pit alert banner and
   glowing PIT gantry, slipstream strip behind the car ahead + drag cut, rear-approach pointer, camera remembered between races.
+
+## Manager career (v0.6)
+
+A second career next to the driver career, chosen from the main menu ("New manager career"). `scripts/career/manager_career.gd` is pure data (saved to `user://manager.json`); `tools/manager_sim.gd` plays several seasons headless.
+
+- You own an F2 or F1 team (two cars). On race day you take the pit wall (`mode: "manager"` reuses Team Principal mode: stops, tyres, pace) or simulate the race from the same strengths.
+- Between races: budget (sponsor + prize money per point - wages/overheads), car development (engine/aero/chassis levels, +1.2% each, rivals develop too), driver market (free agents, contracts, growth towards potential, coach helps), staff (engineer = cheaper development, coach = faster driver growth). Your own principal rating grows each season.
+- Board: sets a constructors' target each season from the team's strength; confidence moves after every race and at season end. Below 18% you are sacked and offered rebuilding jobs; a top-2 F2 finish earns an F1 offer.
+- Real circuits only; calendar is the series' round count; race length uses the Rookie/Racer/Tournament setting.

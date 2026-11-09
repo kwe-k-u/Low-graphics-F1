@@ -17,6 +17,7 @@ var setup_menu: SetupMenu
 var career_mode := false
 var practice_mode := false
 var tp_mode := false
+var manager_mode := false
 var tele: Telemetry
 var _recorded := false
 var _debriefed := false
@@ -73,7 +74,8 @@ func _ready() -> void:
 	var cfg: Dictionary = Game.pending
 	career_mode = cfg.get("mode", "") == "career"
 	practice_mode = cfg.get("mode", "") == "practice"
-	tp_mode = cfg.get("mode", "") == "tp"
+	manager_mode = cfg.get("mode", "") == "manager"
+	tp_mode = cfg.get("mode", "") == "tp" or manager_mode
 
 	track = Track.new()
 	track.circuit_idx = int(cfg.get("circuit", 0))
@@ -155,10 +157,10 @@ func _ready() -> void:
 		if "--mute" in args:
 			audio.toggle_mute()
 	hud.overview.title = String(Circuits.get_circuit(track.circuit_idx)["name"]).to_upper()
-	hud.results.career = career_mode
+	hud.results.career = career_mode or manager_mode
 	pause = PauseMenu.new()
 	add_child(pause)
-	pause.configure(not career_mode)
+	pause.configure(not (career_mode or manager_mode))
 	pause.resumed.connect(func() -> void: pass)
 	pause.setup_requested.connect(func() -> void: setup_menu.show_menu(Game.setup))
 	pause.restart_requested.connect(func() -> void: get_tree().paused = false; get_tree().reload_current_scene())
@@ -317,7 +319,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if practice_mode:
 			if race.state == RaceManager.State.FINISHED:
 				Game.to_menu()
-		elif career_mode:
+		elif career_mode or manager_mode:
 			if _recorded:
 				Game.to_menu()
 		else:
@@ -403,6 +405,16 @@ func _physics_process(_delta: float) -> void:
 		var bonus := Game.career.apply_practice(maxi(race.player.lap_count, 0))
 		Game.career.save()
 		hud.toast("Practice complete: +%.1f%% grip for the race. Press V for the debrief, ENTER to leave." % (bonus * 100.0), 6.0)
+	if manager_mode and not _recorded and race.state == RaceManager.State.FINISHED:
+		_recorded = true
+		var morder: Array[Dictionary] = []
+		for e in race.order:
+			morder.append({"name": e.name, "finished": e.finished})
+		Game.record_manager_race(morder)
+		var mr := Game.last_mgr_result
+		hud.results.extra_line = "Your team: %d points   |   P%d of %d teams   |   %s" % [int(mr.get("points", 0)), int(mr.get("team_rank", 0)), Game.manager.teams.size(), "ENTER: back to the office"]
+		if selftest:
+			print("[manager] recorded: %s | money $%s board %.0f round now %d" % [mr, ManagerCareer.fmt(Game.manager.money), Game.manager.board, Game.manager.round_idx])
 	if career_mode and not _recorded and race.state == RaceManager.State.FINISHED:
 		_recorded = true
 		var order: Array[Dictionary] = []

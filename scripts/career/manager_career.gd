@@ -1,0 +1,673 @@
+class_name ManagerCareer
+extends RefCounted
+## Team Principal career (the "manager career" next to the driver career): you own a team in F2 or F1, run both cars on
+## race days, and between races manage the budget, car development, drivers and staff. A board sets a target each
+## season; hit it and you are trusted (and may be promoted), miss it repeatedly and you are sacked.
+## Pure data, saved to user://manager.json. No scene or autoload references, so tools can simulate whole seasons.
+
+const SAVE_PATH := "user://manager.json"
+const MAX_DEV := 8
+const DEV_STEP := 0.012            # each development level is +1.2% on that car system
+const KINDS := {"engine": "Engine (power)", "aero": "Aerodynamics (downforce)", "chassis": "Chassis and tyres (grip)"}
+const DRIVER_ROLES: Array[String] = ["engineer", "coach"]
+
+var manager_name := "Principal"
+var season := 1
+var series_idx := 1                 # 1 = Formula 2, 2 = Formula 1
+var round_idx := 0
+var player_team := 0
+var money := 0
+var reputation := 20.0              # 0..100: grows with success, opens better jobs
+var board := 60.0                   # board confidence 0..100; sacked below SACK_AT
+var objective := 3                  # constructors' position the board expects this season
+var teams: Array[Dictionary] = []   # {name, color, base, dev{engine,aero,chassis}, drivers[]}
+var pool: Array[Dictionary] = []    # free-agent drivers
+var staff := {}                     # role -> {name, exp, judg, salary}; "principal" is you and grows with experience
+var driver_pts := {}                # driver name -> points this season
+var team_pts := {}                  # team name -> points this season
+var race_log: Array[Dictionary] = []
+var history: Array[Dictionary] = []
+var news: Array[String] = []
+var phase := "hub"                  # "hub" | "season_end" | "offers"
+var offers: Array[Dictionary] = []
+var sacked := false
+var seed_v := 1
+
+const SACK_AT := 18.0
+
+
+# ---------------------------------------------------------------- economy
+
+static func econ(series_i: int) -> Dictionary:
+	if series_i <= 1:
+		return {"sponsor": 250000, "prize_pt": 12000, "upgrade": 300000, "start": 2400000}
+	return {"sponsor": 1500000, "prize_pt": 90000, "upgrade": 1800000, "start": 14000000}
+
+
+static func driver_wage(skill: float, series_i: int) -> int:
+	var base := float(SeriesData.series(series_i)["salary"])
+	return int(base * (0.35 + 2.2 * maxf(skill - 0.42, 0.0)) / 1000.0) * 1000
+
+
+func rounds_total() -> int:
+	return int(SeriesData.series(series_idx)["rounds"])
+
+
+func series() -> Dictionary:
+	return SeriesData.series(series_idx)
+
+
+func team() -> Dictionary:
+	return teams[player_team]
+
+
+# ---------------------------------------------------------------- creation
+
+static func new_game(name: String, series_i: int, team_i: int) -> ManagerCareer:
+	var m := ManagerCareer.new()
+	m.manager_name = name
+	m.series_idx = clampi(series_i, 1, 2)
+	m.seed_v = randi() % 100000
+	m.player_team = team_i
+	m.money = int(econ(m.series_idx)["start"])
+	m.staff["principal"] = {"role": "principal", "name": name, "exp": 32, "judg": 36, "salary": 0}
+	m._build_league([])
+	m._new_season_setup()
+	m.news.append("The board has appointed you team principal of %s." % m.team()["name"])
+	return m
+
+
+func _rng(salt: int) -> RandomNumberGenerator:
+	var r := RandomNumberGenerator.new()
+	r.seed = seed_v * 31 + season * 977 + series_idx * 53 + salt
+	return r
+
+
+func _free_names(taken: Array) -> Array[String]:
+	var names: Array[String] = []
+	for n in SeriesData.DRIVER_NAMES:
+		if not taken.has(n):
+			names.append(n)
+	var r := _rng(3)
+	for i in range(names.size() - 1, 0, -1):
+		var j := r.randi_range(0, i)
+		var tmp := names[i]
+		names[i] = names[j]
+		names[j] = tmp
+	return names
+
+
+func _gen_driver(r: RandomNumberGenerator, name: String, level: float) -> Dictionary:
+	var age := r.randi_range(19, 34)
+	var skill := clampf(0.50 + level * 0.30 + r.randf_range(-0.10, 0.10), 0.40, 0.95)
+	var pot := clampf(skill + maxf(0.0, (29 - age) * 0.012) + r.randf_range(0.0, 0.05), skill, 0.98)
+	return {"name": name, "skill": skill, "pot": pot, "age": age, "years": r.randi_range(1, 3), "wage": driver_wage(skill, series_idx)}
+
+
+## Builds the whole league for the current series. `keep` = the player's drivers who come along.
+func _build_league(keep: Array) -> void:
+	var r := _rng(1)
+	var taken: Array = []
+	for d in keep:
+		taken.append(d["name"])
+	var names := _free_names(taken)
+	teams.clear()
+	var defs: Array = SeriesData.TEAMS[series_idx]
+	for i in defs.size():
+		var qn := SeriesData.team_qn(series_idx, i)
+		var t := {"name": defs[i][0], "color": defs[i][1], "base": qn,
+			"dev": {"engine": r.randi_range(0, 2), "aero": r.randi_range(0, 2), "chassis": r.randi_range(0, 2)}, "drivers": []}
+		for seat in 2:
+			if i == player_team and seat < keep.size():
+				t["drivers"].append(keep[seat])
+			else:
+				t["drivers"].append(_gen_driver(r, names.pop_back(), qn))
+		teams.append(t)
+	pool.clear()
+	for k in 6:
+		var d := _gen_driver(r, names.pop_back(), r.randf())
+		d["years"] = 2
+		pool.append(d)
+
+
+func _new_season_setup() -> void:
+	round_idx = 0
+	driver_pts.clear()
+	team_pts.clear()
+	for t in teams:
+		team_pts[t["name"]] = 0
+		for d in t["drivers"]:
+			if not d.is_empty():
+				driver_pts[d["name"]] = 0
+	objective = clampi(strength_rank(player_team) - (1 if board >= 65.0 or reputation >= 30.0 else 0), 1, teams.size())
+	if strength_rank(player_team) == 1:
+		objective = 1
+	phase = "hub"
+	_update_principal()
+
+
+func _update_principal() -> void:
+	var p: Dictionary = staff["principal"]
+	p["exp"] = int(clampf(32.0 + (season - 1) * 5.0 + reputation * 0.25, 10.0, 96.0))
+	p["judg"] = int(clampf(36.0 + (season - 1) * 4.0 + reputation * 0.2, 10.0, 96.0))
+
+
+# ---------------------------------------------------------------- strength
+
+func dev_levels(t: Dictionary) -> int:
+	var d: Dictionary = t["dev"]
+	return int(d["engine"]) + int(d["aero"]) + int(d["chassis"])
+
+
+func car_rating(t: Dictionary) -> float:
+	return float(t["base"]) + float(dev_levels(t)) / (MAX_DEV * 3.0) * 0.35
+
+
+func avg_skill(t: Dictionary) -> float:
+	var s := 0.0
+	var n := 0
+	for d in t["drivers"]:
+		if not d.is_empty():
+			s += float(d["skill"])
+			n += 1
+	return s / maxf(float(n), 1.0)
+
+
+## Expected performance: the car and the drivers combined (the same numbers the simulated races use).
+func strength(t: Dictionary) -> float:
+	return car_rating(t) * 0.55 + avg_skill(t) * 0.45
+
+
+func strength_rank(ti: int) -> int:
+	var mine := strength(teams[ti])
+	var rank := 1
+	for i in teams.size():
+		if i != ti and strength(teams[i]) > mine:
+			rank += 1
+	return rank
+
+
+func team_index(name: String) -> int:
+	for i in teams.size():
+		if teams[i]["name"] == name:
+			return i
+	return -1
+
+
+func team_of_driver(name: String) -> int:
+	for i in teams.size():
+		for d in teams[i]["drivers"]:
+			if not d.is_empty() and d["name"] == name:
+				return i
+	return -1
+
+
+# ---------------------------------------------------------------- calendar
+
+func circuit_for_round() -> int:
+	var reals := Circuits.real_indices()
+	return reals[(round_idx + season * 2 + player_team) % reals.size()]
+
+
+func venue() -> String:
+	return String(Circuits.get_circuit(circuit_for_round())["name"])
+
+
+func weather_for_round() -> int:
+	var r := _rng(100 + round_idx)
+	var odds: Array = SeriesData.WEATHER_ODDS[mini(round_idx / 3, 1)]
+	var x := r.randf()
+	var acc := 0.0
+	for i in odds.size():
+		acc += float(odds[i])
+		if x <= acc:
+			return i
+	return 0
+
+
+func seats_filled() -> bool:
+	for d in team()["drivers"]:
+		if d.is_empty():
+			return false
+	return true
+
+
+## The grid for a Team Principal race: every team's two cars, the player's team flagged as yours.
+func grid_specs() -> Array[Dictionary]:
+	var r := RandomNumberGenerator.new()
+	r.seed = seed_v + season * 101 + round_idx * 7
+	var s := series()
+	var specs: Array[Dictionary] = []
+	for ti in teams.size():
+		var t: Dictionary = teams[ti]
+		var qn := clampf(float(t["base"]), 0.0, 1.0)
+		var dev: Dictionary = t["dev"]
+		var mine := ti == player_team
+		for seat in 2:
+			var d: Dictionary = t["drivers"][seat]
+			if d.is_empty():
+				continue
+			var skill := float(d["skill"])
+			specs.append({"name": d["name"], "color": Color(String(t["color"])), "is_player": mine and seat == 0, "team": t["name"],
+				"tp": mine, "ai_controlled": mine, "ai_skill": 0.86 + 0.12 * skill,
+				"power": float(s["power"]) * (0.92 + 0.16 * qn) * (1.0 + DEV_STEP * int(dev["engine"])),
+				"grip": float(s["grip"]) * (0.97 + 0.06 * qn) * (1.0 + DEV_STEP * int(dev["chassis"])),
+				"downforce": float(s["downforce"]) * (0.95 + 0.10 * qn) * (1.0 + DEV_STEP * int(dev["aero"])),
+				"pace": strength(t) * 100.0 + (skill - avg_skill(t)) * 40.0 + r.randf_range(-4.0, 4.0)})
+	specs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["pace"] > b["pace"])
+	return specs
+
+
+func race_config(level := 0) -> Dictionary:
+	var c := circuit_for_round()
+	return {"mode": "manager", "grid": grid_specs(), "laps": Circuits.laps_for(c, 5, level), "weather": weather_for_round(),
+		"circuit": c, "venue": venue(), "team": team()["name"]}
+
+
+## Quick result without driving the race: the same strengths plus luck. Order = [{name, finished}].
+func sim_race() -> Array[Dictionary]:
+	var r := RandomNumberGenerator.new()
+	r.seed = seed_v + season * 211 + round_idx * 17 + 5
+	var scored: Array[Dictionary] = []
+	for t in teams:
+		for d in t["drivers"]:
+			if d.is_empty():
+				continue
+			var perf := car_rating(t) * 0.55 + float(d["skill"]) * 0.45 + r.randfn(0.0, 0.055)
+			scored.append({"name": d["name"], "finished": r.randf() > 0.05, "perf": perf})
+	scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if a["finished"] != b["finished"]:
+			return a["finished"]
+		return a["perf"] > b["perf"])
+	return scored
+
+
+# ---------------------------------------------------------------- recording a race
+
+func running_cost_per_race() -> int:
+	var wages := 0
+	for d in team()["drivers"]:
+		if not d.is_empty():
+			wages += int(d["wage"])
+	for role in DRIVER_ROLES:
+		if staff.has(role):
+			wages += int(staff[role]["salary"])
+	var overhead := float(econ(series_idx)["sponsor"]) * 0.5 * rounds_total()
+	return int((wages + overhead) / float(rounds_total()))
+
+
+func sponsor_income() -> int:
+	return int(float(econ(series_idx)["sponsor"]) * (0.75 + reputation / 200.0 + (board - 50.0) / 400.0))
+
+
+## order = [{name, finished}] best first. Awards points, pays the bills, moves the board and advances the calendar.
+func record_race(order: Array[Dictionary]) -> Dictionary:
+	var race_team := {}
+	var mine_pos: Array = []
+	var mine_pts := 0
+	for i in order.size():
+		var o: Dictionary = order[i]
+		var ti := team_of_driver(String(o["name"]))
+		if ti < 0:
+			continue
+		if o["finished"] and i < SeriesData.POINTS.size():
+			var p: int = SeriesData.POINTS[i]
+			driver_pts[o["name"]] = int(driver_pts.get(o["name"], 0)) + p
+			team_pts[teams[ti]["name"]] = int(team_pts.get(teams[ti]["name"], 0)) + p
+			race_team[ti] = int(race_team.get(ti, 0)) + p
+		if ti == player_team:
+			mine_pos.append(i + 1 if o["finished"] else 0)
+			if o["finished"] and i < SeriesData.POINTS.size():
+				mine_pts += SeriesData.POINTS[i]
+	# Where did we rank among teams in this race, against where our strength says we should?
+	var better := 0
+	for ti in race_team:
+		if ti != player_team and int(race_team[ti]) > mine_pts:
+			better += 1
+	var race_rank := better + 1
+	var expected := strength_rank(player_team)
+	var income := sponsor_income() + mine_pts * int(econ(series_idx)["prize_pt"])
+	var cost := running_cost_per_race()
+	money += income - cost
+	var delta := clampf((expected - race_rank) * 2.2, -6.0, 6.0)
+	if money < 0:
+		delta -= 3.0
+	board = clampf(board + delta, 0.0, 100.0)
+	var res := {"season": season, "round": round_idx + 1, "circuit": circuit_for_round(), "venue": venue(), "pos": mine_pos,
+		"points": mine_pts, "team_rank": race_rank, "expected": expected, "income": income, "cost": cost, "board": delta}
+	race_log.append(res)
+	round_idx += 1
+	if round_idx >= rounds_total():
+		_end_season()
+	return res
+
+
+# ---------------------------------------------------------------- tables
+
+func driver_table() -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	for t in teams:
+		for d in t["drivers"]:
+			if not d.is_empty():
+				rows.append({"name": d["name"], "color": t["color"], "points": int(driver_pts.get(d["name"], 0)), "is_player": t["name"] == team()["name"], "team": t["name"]})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["points"] > b["points"])
+	return rows
+
+
+func team_table() -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	for t in teams:
+		rows.append({"name": t["name"], "color": t["color"], "points": int(team_pts.get(t["name"], 0)), "is_player": t["name"] == team()["name"]})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["points"] > b["points"])
+	return rows
+
+
+func player_rank() -> int:
+	var tt := team_table()
+	for i in tt.size():
+		if tt[i]["is_player"]:
+			return i + 1
+	return tt.size()
+
+
+# ---------------------------------------------------------------- development
+
+func upgrade_cost(kind: String) -> int:
+	var lvl := int(team()["dev"][kind])
+	var q := Staff.quality(staff["engineer"]) if staff.has("engineer") else 0.0
+	return int(float(econ(series_idx)["upgrade"]) * (1.0 + 0.5 * lvl) * (1.0 - 0.25 * q) / 1000.0) * 1000
+
+
+func can_upgrade(kind: String) -> bool:
+	return int(team()["dev"][kind]) < MAX_DEV and money >= upgrade_cost(kind)
+
+
+func buy_upgrade(kind: String) -> bool:
+	if not can_upgrade(kind):
+		return false
+	money -= upgrade_cost(kind)
+	team()["dev"][kind] = int(team()["dev"][kind]) + 1
+	return true
+
+
+func hire(role: String, member: Dictionary) -> bool:
+	if not role in DRIVER_ROLES:
+		return false
+	staff[role] = member.duplicate()
+	return true
+
+
+func release_staff(role: String) -> void:
+	staff.erase(role)
+
+
+# ---------------------------------------------------------------- drivers
+
+func signing_fee(d: Dictionary) -> int:
+	return int(d["wage"]) / 2
+
+
+func buyout_cost(d: Dictionary) -> int:
+	return int(int(d["wage"]) * 0.5 * int(d["years"]))
+
+
+## Sign a free agent into a seat (0/1). The driver already there leaves (and is paid off if still under contract).
+func sign_driver(pool_idx: int, seat: int) -> String:
+	if pool_idx < 0 or pool_idx >= pool.size() or seat < 0 or seat > 1:
+		return "Invalid choice."
+	var d: Dictionary = pool[pool_idx]
+	var old: Dictionary = team()["drivers"][seat]
+	var cost := signing_fee(d) + (buyout_cost(old) if not old.is_empty() else 0)
+	if money < cost:
+		return "You can't afford $%s." % fmt(cost)
+	money -= cost
+	pool.remove_at(pool_idx)
+	team()["drivers"][seat] = d
+	driver_pts[d["name"]] = int(driver_pts.get(d["name"], 0))
+	if not old.is_empty():
+		old["years"] = 1
+		pool.append(old)
+	news.append("Signed %s for %s per year." % [d["name"], "$" + fmt(int(d["wage"]))])
+	return ""
+
+
+func extend_driver(seat: int) -> String:
+	var d: Dictionary = team()["drivers"][seat]
+	if d.is_empty():
+		return "No driver in that seat."
+	var cost := int(d["wage"]) / 4
+	if money < cost:
+		return "You can't afford $%s." % fmt(cost)
+	money -= cost
+	d["years"] = int(d["years"]) + 2
+	return ""
+
+
+# ---------------------------------------------------------------- season end
+
+func _end_season() -> void:
+	var rank := player_rank()
+	var tt := team_table()
+	var dt := driver_table()
+	var gap := rank - objective
+	var verdict := "Target met"
+	var dboard := 0.0
+	if gap <= 0:
+		dboard = 14.0 + 4.0 * float(-gap)
+	elif gap == 1:
+		verdict = "Just missed the target"
+		dboard = -6.0
+	else:
+		verdict = "Target missed"
+		dboard = -10.0 - 6.0 * float(gap - 1)
+	board = clampf(board + dboard, 0.0, 100.0)
+	var bonus := int(float(econ(series_idx)["sponsor"]) * rounds_total() * maxf(0.7 - 0.18 * (rank - 1), 0.0))
+	money += bonus
+	reputation = clampf(reputation + (6.0 - 2.0 * (rank - 1)) + (4.0 if rank == 1 else 0.0), 0.0, 100.0)
+	history.append({"season": season, "series": int(series_idx), "team": team()["name"], "rank": rank, "points": int(team_pts.get(team()["name"], 0)),
+		"objective": objective, "verdict": verdict, "champion": tt[0]["name"], "driver_champion": dt[0]["name"], "bonus": bonus, "board": board})
+	news.append("Season %d: %s finished P%d (target P%d). %s." % [season, team()["name"], rank, objective, verdict])
+	_age_drivers()
+	_develop_rivals()
+	phase = "season_end"
+	sacked = board <= SACK_AT
+	offers.clear()
+	if sacked:
+		reputation = maxf(reputation - 8.0, 0.0)
+		_make_offers_after_sack()
+		phase = "offers"
+	elif series_idx < 2 and rank <= 2 and board >= 55.0:
+		_make_promotion_offers()
+
+
+func _age_drivers() -> void:
+	var coach_q := Staff.quality(staff["coach"]) if staff.has("coach") else 0.0
+	var all: Array = []
+	for t in teams:
+		for d in t["drivers"]:
+			if not d.is_empty():
+				all.append([d, t["name"] == team()["name"]])
+	for d in pool:
+		all.append([d, false])
+	var r := _rng(9)
+	for pair in all:
+		var d: Dictionary = pair[0]
+		d["age"] = int(d["age"]) + 1
+		var grow := 1.0 + (0.9 * coach_q if pair[1] else 0.0)
+		if int(d["age"]) < 29:
+			d["skill"] = minf(float(d["skill"]) + (float(d["pot"]) - float(d["skill"])) * 0.3 * grow + r.randf_range(-0.01, 0.015), 0.98)
+		elif int(d["age"]) >= 33:
+			d["skill"] = maxf(float(d["skill"]) - r.randf_range(0.01, 0.03), 0.35)
+		d["wage"] = driver_wage(float(d["skill"]), series_idx)
+		d["years"] = maxi(int(d["years"]) - 1, 0)
+
+
+func _develop_rivals() -> void:
+	var r := _rng(11)
+	for i in teams.size():
+		var t: Dictionary = teams[i]
+		t["base"] = clampf(float(t["base"]) + (0.5 - float(t["base"])) * 0.12 + r.randf_range(-0.05, 0.05), 0.0, 1.0)
+		if i == player_team:
+			continue
+		var gains := r.randi_range(0, 2) + (1 if float(t["base"]) > 0.55 else 0)
+		for g in gains:
+			var k: String = KINDS.keys()[r.randi() % 3]
+			if int(t["dev"][k]) < MAX_DEV:
+				t["dev"][k] = int(t["dev"][k]) + 1
+		# AI teams quietly renew their drivers.
+		for d in t["drivers"]:
+			if not d.is_empty() and int(d["years"]) <= 0:
+				d["years"] = r.randi_range(1, 3)
+
+
+func _make_promotion_offers() -> void:
+	var up := series_idx + 1
+	for i in [4, 3]:
+		offers.append({"series": up, "team_idx": i, "name": SeriesData.TEAMS[up][i][0], "color": SeriesData.TEAMS[up][i][1],
+			"reason": "Promotion: a Formula 1 team wants the principal who just finished P%d in Formula 2." % player_rank()})
+	phase = "season_end"
+
+
+func _make_offers_after_sack() -> void:
+	news.append("The board has dismissed you.")
+	var order: Array[int] = []
+	for i in teams.size():
+		if i != player_team:
+			order.append(i)
+	order.sort_custom(func(a: int, b: int) -> bool: return strength(teams[a]) < strength(teams[b]))
+	for i in order.slice(0, 2):
+		offers.append({"series": series_idx, "team_idx": i, "name": teams[i]["name"], "color": teams[i]["color"],
+			"reason": "A rebuilding job: %s are near the bottom and need someone with experience." % teams[i]["name"]})
+
+
+## Move to the next season at the same team. Drivers whose contracts ran out become free agents and the seat is empty.
+func start_next_season() -> void:
+	season += 1
+	_vacate_expired()
+	_refresh_pool()
+	_new_season_setup()
+
+
+func _refresh_pool() -> void:
+	var r := _rng(15)
+	var taken: Array = []
+	for t in teams:
+		for d in t["drivers"]:
+			if not d.is_empty():
+				taken.append(d["name"])
+	var names := _free_names(taken)
+	while pool.size() > 6:
+		pool.pop_front()
+	while pool.size() < 6 and not names.is_empty():
+		var d := _gen_driver(r, names.pop_back(), r.randf())
+		d["years"] = 2
+		pool.append(d)
+
+
+func take_offer(o: Dictionary) -> void:
+	var keep: Array = []
+	for d in team()["drivers"]:
+		if not d.is_empty() and int(d["years"]) > 0:
+			keep.append(d)
+	var new_series := int(o["series"])
+	var idx := int(o["team_idx"])
+	if new_series == series_idx:
+		var mine: Array = team()["drivers"]
+		teams[player_team]["drivers"] = teams[idx]["drivers"]
+		teams[idx]["drivers"] = mine
+		player_team = idx
+	else:
+		series_idx = new_series
+		player_team = idx
+		money += int(float(econ(series_idx)["start"]) * 0.4)
+		_build_league(keep)
+	board = 58.0
+	sacked = false
+	offers.clear()
+	news.append("You are the new team principal of %s." % team()["name"])
+	season += 1
+	_vacate_expired()
+	_refresh_pool()
+	_new_season_setup()
+
+
+func _vacate_expired() -> void:
+	for seat in 2:
+		var d: Dictionary = team()["drivers"][seat]
+		if not d.is_empty() and int(d["years"]) <= 0:
+			pool.append(d)
+			team()["drivers"][seat] = {}
+			news.append("%s's contract expired - find a replacement." % d["name"])
+
+
+func decline_offers() -> void:
+	offers.clear()
+	start_next_season()
+
+
+# ---------------------------------------------------------------- misc
+
+static func fmt(v: int) -> String:
+	return Career.fmt_money(v)
+
+
+func to_dict() -> Dictionary:
+	return {"v": 1, "manager_name": manager_name, "season": season, "series_idx": series_idx, "round_idx": round_idx,
+		"player_team": player_team, "money": money, "reputation": reputation, "board": board, "objective": objective,
+		"teams": teams, "pool": pool, "staff": staff, "driver_pts": driver_pts, "team_pts": team_pts, "race_log": race_log,
+		"history": history, "news": news, "phase": phase, "offers": offers, "sacked": sacked, "seed_v": seed_v}
+
+
+static func from_dict(d: Dictionary) -> ManagerCareer:
+	var m := ManagerCareer.new()
+	m.manager_name = String(d.get("manager_name", "Principal"))
+	m.season = int(d.get("season", 1))
+	m.series_idx = int(d.get("series_idx", 1))
+	m.round_idx = int(d.get("round_idx", 0))
+	m.player_team = int(d.get("player_team", 0))
+	m.money = int(d.get("money", 0))
+	m.reputation = float(d.get("reputation", 20.0))
+	m.board = float(d.get("board", 60.0))
+	m.objective = int(d.get("objective", 3))
+	m.teams.assign(d.get("teams", []))
+	m.pool.assign(d.get("pool", []))
+	m.staff = d.get("staff", {})
+	m.driver_pts = d.get("driver_pts", {})
+	m.team_pts = d.get("team_pts", {})
+	m.race_log.assign(d.get("race_log", []))
+	m.history.assign(d.get("history", []))
+	m.news.assign(d.get("news", []))
+	m.phase = String(d.get("phase", "hub"))
+	m.offers.assign(d.get("offers", []))
+	m.sacked = bool(d.get("sacked", false))
+	m.seed_v = int(d.get("seed_v", 1))
+	if m.teams.is_empty() or m.player_team >= m.teams.size() or not m.staff.has("principal"):
+		return null
+	return m
+
+
+func save() -> void:
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(to_dict()))
+
+
+static func has_save() -> bool:
+	return FileAccess.file_exists(SAVE_PATH)
+
+
+static func load_saved() -> ManagerCareer:
+	if not has_save():
+		return null
+	var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
+	if f == null:
+		return null
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return null
+	return from_dict(parsed)
+
+
+static func delete_save() -> void:
+	if has_save():
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
