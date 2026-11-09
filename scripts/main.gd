@@ -18,7 +18,11 @@ var career_mode := false
 var practice_mode := false
 var tp_mode := false
 var manager_mode := false
-var _fail_done: Array[bool] = [false, false, false, false]
+var _fail_done: Array[bool] = [false, false, false, false, false, false]
+var ghost: GhostLap
+var tracker: TargetTracker
+var _watch_i := -1            # index of the car being watched after the player's own race is over
+var _finish_hint := false
 var tele: Telemetry
 var _recorded := false
 var _debriefed := false
@@ -66,6 +70,8 @@ func _ready() -> void:
 		elif a.begins_with("--quality="):
 			quality = clampi(a.get_slice("=", 1).to_int(), 0, 2)
 	_setup_input()
+	if "--graph" in args:         # test hook: open the principal's graph panel late in the race
+		_shots = [{"name": "graph", "rt": 125.0, "cam": 4, "graph": true}]
 	if "--shots-quick" in args:   # two shots only: chase + TV (used to preview circuits)
 		var prefix := ""
 		for a in args:
@@ -144,6 +150,9 @@ func _ready() -> void:
 	engineer.tele = tele
 	engineer.principal = Game.staff_for("principal")
 	engineer.strategy = cfg.get("strategy", {})
+	engineer.career_orders = career_mode and Game.career != null
+	if engineer.career_orders:
+		engineer.rapport = Game.career.rapport
 	add_child(engineer)
 
 	hud = Hud.new()
@@ -177,6 +186,27 @@ func _ready() -> void:
 		rig.mode = CameraRig.Mode.TV
 		rig._apply_mode()
 		hud.results.extra_line = ""
+		hud.local_map.visible = false
+		hud.rear.visible = false
+		hud.tower.tp_mode = true
+		if manager_mode and not cfg.get("goals", {}).is_empty():
+			tracker = TargetTracker.new()
+			tracker.race = race
+			tracker.goals = cfg["goals"]
+			tracker.engineer = engineer
+			add_child(tracker)
+			tracker.setup()
+		hud.tower.mouse_filter = Control.MOUSE_FILTER_STOP
+		hud.tp_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+		hud.tower.row_clicked.connect(_on_row_clicked)
+		hud.tp_panel.car_picked.connect(_select_car)
+		hud.toast("Controlling %s.  Press X or click a car on the pit wall to switch." % race.player.name, 6.0)
+	if practice_mode:
+		ghost = GhostLap.new()
+		ghost.race = race
+		ghost.track = track
+		add_child(ghost)
+		hud.dash.ghost = ghost
 	engineer.start()
 	_apply_quality(quality)
 	if "--bot" in args:   # keyboard-style test driver (see human_bot.gd)
@@ -217,7 +247,7 @@ func _setup_input() -> void:
 		"steer_left": [KEY_A, KEY_LEFT], "steer_right": [KEY_D, KEY_RIGHT],
 		"camera": [KEY_C], "weather": [KEY_E], "reset": [KEY_R], "restart": [KEY_ENTER, KEY_KP_ENTER],
 		"pit": [KEY_P], "tyre_next": [KEY_T], "strategy": [KEY_G], "help": [KEY_H], "mute": [KEY_M],
-		"quality": [KEY_F2], "line": [KEY_L], "setup": [KEY_TAB], "debrief": [KEY_V], "switch_car": [KEY_X], "order_hold": [KEY_O], "order_swap": [KEY_K], "order_free": [KEY_I], "pace_up": [KEY_UP], "pace_down": [KEY_DOWN], "apply_advice": [KEY_N], "bias_down": [KEY_BRACKETLEFT], "bias_up": [KEY_BRACKETRIGHT],
+		"quality": [KEY_F2], "line": [KEY_L], "setup": [KEY_TAB], "debrief": [KEY_V], "switch_car": [KEY_X], "order_hold": [KEY_O], "order_swap": [KEY_K], "order_free": [KEY_I], "order_protect": [KEY_J], "order_accept": [KEY_Y], "order_refuse": [KEY_U], "pace_auto": [KEY_Y], "line_inside": [KEY_Z], "line_outside": [KEY_B], "pace_up": [KEY_UP], "pace_down": [KEY_DOWN], "apply_advice": [KEY_N], "bias_down": [KEY_BRACKETLEFT], "bias_up": [KEY_BRACKETRIGHT],
 		"tyre_0": [KEY_1], "tyre_1": [KEY_2], "tyre_2": [KEY_3], "tyre_3": [KEY_4],
 	}
 	for action: String in keys:
@@ -302,13 +332,67 @@ func _switch_car() -> void:
 	var nxt: RaceEntry = mates[(mates.find(race.player) + 1) % mates.size()]
 	if nxt.retired:
 		return
+	_select_car(nxt)
+
+
+## Team Principal: take control of one of your two cars (the camera, pit calls and orders follow it).
+func _select_car(nxt: RaceEntry) -> void:
+	if not tp_mode or not nxt.tp_team or nxt == race.player or nxt.retired:
+		return
 	race.player.is_player = false
 	race.player = nxt
 	nxt.is_player = true
 	rig.car = nxt.car
 	rig._apply_mode()
 	weather.follow = nxt.car
-	hud.toast("Watching %s" % nxt.name)
+	for e in race.entries:
+		e.gap_hist.clear()
+	hud.toast("Controlling %s" % nxt.name)
+
+
+func _on_row_clicked(e: RaceEntry) -> void:
+	if hud.tp_graph.visible and hud.tp_graph.subject == e:
+		hud.tp_graph.visible = false
+		hud.tower.picked = null
+		return
+	hud.tp_graph.open_for(e)
+	hud.tower.picked = e
+
+
+## After your own race is over: cycle the camera through the cars still racing (and the finished ones).
+func _watch_next() -> void:
+	var cars: Array[RaceEntry] = []
+	for e in race.order:
+		if e != race.player:
+			cars.append(e)
+	if cars.is_empty():
+		return
+	_watch_i = (_watch_i + 1) % cars.size()
+	var e: RaceEntry = cars[_watch_i]
+	rig.car = e.car
+	rig._apply_mode()
+	weather.follow = e.car
+	hud.toast("Watching P%d %s   (X: next car)" % [e.position, e.name], 3.0)
+
+
+## Principal's call for the next corner: use the inside or the outside line.
+func _call_line(side: int) -> void:
+	var ai := race.player.ai
+	if ai == null or race.player.retired:
+		return
+	var n := track.samples.size()
+	var nc := track.next_corner(race.player.last_idx)
+	if nc.is_empty():
+		return
+	if bool(nc["inside"]):
+		nc = track.next_corner((int(nc["corner"]["end"]) + 2) % n)
+	var num := int(nc["corner"]["number"])
+	if not ai.line_call.is_empty() and int(ai.line_call["corner"]) == num and int(ai.line_call["side"]) == side:
+		ai.line_call = {}
+		hud.toast("Line call cancelled")
+		return
+	ai.line_call = {"corner": num, "side": side, "seen": false}
+	race.order_result.emit(race.player, "%s: understood, %s line into turn %d." % [race.player.name, "inside" if side > 0 else "outside", num], true)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -336,10 +420,33 @@ func _unhandled_input(event: InputEvent) -> void:
 		hud.toast("Brake bias %.1f%% front" % Game.setup.get_value("brake_bias"))
 	elif tp_mode and event.is_action_pressed("switch_car"):
 		_switch_car()
-	elif tp_mode and (event.is_action_pressed("order_hold") or event.is_action_pressed("order_swap") or event.is_action_pressed("order_free")):
-		race.team_order(race.player, "hold" if event.is_action_pressed("order_hold") else ("swap" if event.is_action_pressed("order_swap") else "free"))
+	elif not tp_mode and event.is_action_pressed("switch_car") and (race.player.finished or race.player.retired):
+		_watch_next()
+	elif career_mode and event.is_action_pressed("order_accept"):
+		engineer.reply_order(true)
+	elif career_mode and event.is_action_pressed("order_refuse"):
+		engineer.reply_order(false)
+	elif tp_mode and event.is_action_pressed("pace_auto"):
+		if not race.player.plan_goal.is_empty():
+			race.player.plan_goal["auto"] = true
+			hud.toast("%s: pace follows the race plan" % race.player.name)
+	elif tp_mode and event.is_action_pressed("line_inside"):
+		_call_line(1)
+	elif tp_mode and event.is_action_pressed("line_outside"):
+		_call_line(-1)
+	elif tp_mode and (event.is_action_pressed("order_hold") or event.is_action_pressed("order_swap") or event.is_action_pressed("order_free") or event.is_action_pressed("order_protect")):
+		var kind := "free"
+		if event.is_action_pressed("order_hold"):
+			kind = "hold"
+		elif event.is_action_pressed("order_swap"):
+			kind = "swap"
+		elif event.is_action_pressed("order_protect"):
+			kind = "protect"
+		race.team_order(race.player, kind)
 	elif tp_mode and (event.is_action_pressed("pace_up") or event.is_action_pressed("pace_down")):
 		var ai := race.player.ai
+		if not race.player.plan_goal.is_empty():
+			race.player.plan_goal["auto"] = false
 		var pi := 1 if ai.pace < 0.98 or ai.pace > 1.02 else 1
 		pi = 0 if ai.pace < 0.98 else (2 if ai.pace > 1.02 else 1)
 		pi = clampi(pi + (1 if event.is_action_pressed("pace_up") else -1), 0, 2)
@@ -390,8 +497,13 @@ func _physics_process(_delta: float) -> void:
 		car.brake_in = Input.get_action_strength("brake")
 		car.steer_in = Input.get_axis("steer_left", "steer_right")
 
-	if tp_mode and race.player.retired:                 # the selected car is out: watch the other one
+	if ghost != null and selftest and Engine.get_physics_frames() % 600 == 0 and race.is_racing():
+		print("[ghost] t=%.0f has_lap=%s delta=%.2f best=%.2f lap_count=%d" % [race.race_time, ghost.has_lap(), ghost.delta(), ghost.best_time(), race.player.lap_count])
+	if tp_mode and race.player.retired:                 # the selected car is out: take the other one
 		_switch_car()
+	if not tp_mode and not _finish_hint and (race.player.finished or race.player.retired) and race.is_racing():
+		_finish_hint = true
+		hud.toast("Your race is over.  Press X to watch the other cars.", 6.0)
 	if manager_mode and selftest and "--fail-test" in OS.get_cmdline_user_args():   # test hook: failures, damage and team orders
 		if race.race_time > 20.0 and not _fail_done[0]:
 			_fail_done[0] = true
@@ -404,6 +516,14 @@ func _physics_process(_delta: float) -> void:
 		if race.race_time > 55.0 and not _fail_done[2]:
 			_fail_done[2] = true
 			race.team_order(race.player, "swap")
+		if race.race_time > 10.0 and not _fail_done[4]:
+			_fail_done[4] = true
+			_call_line(1)
+			print("[hook] line call: ", race.player.ai.line_call)
+		if race.race_time > 45.0 and not _fail_done[5]:
+			_fail_done[5] = true
+			race.team_order(race.player, "protect")
+			print("[hook] protect: pos %d / %d protect=%s" % [race.player.position, race.teammate_of(race.player).position, race.player.protect or race.teammate_of(race.player).protect])
 		if race.race_time > 75.0 and not _fail_done[3]:
 			_fail_done[3] = true
 			race.force_failure(race.player, "engine")
@@ -432,9 +552,13 @@ func _physics_process(_delta: float) -> void:
 		var morder: Array[Dictionary] = []
 		for e in race.order:
 			morder.append({"name": e.name, "finished": e.finished})
-		var ex := {"orders_given": 0, "orders_obeyed": 0, "orders_refused": 0, "failures": 0}
+		var ex := {"orders_given": 0, "orders_obeyed": 0, "orders_refused": 0, "failures": 0, "pit_times": []}
+		if tracker != null:
+			ex["goals"] = tracker.results()
 		for e in race.entries:
 			if e.tp_team:
+				for st in e.stop_times:
+					ex["pit_times"].append(st)
 				ex["orders_given"] += e.orders_given
 				ex["orders_obeyed"] += e.orders_obeyed
 				ex["orders_refused"] += e.orders_refused
@@ -452,7 +576,8 @@ func _physics_process(_delta: float) -> void:
 			order.append({"name": e.name, "finished": e.finished, "is_player": e.is_player})
 		var pl := race.player
 		Game.record_career_race(order, {"best_lap": pl.best_lap, "penalty_s": pl.penalty, "licence_lost": pl.licence_points_lost,
-			"tp_orders": engineer.tp_orders, "tp_followed": engineer.tp_followed, "laps": race.laps,
+			"tp_orders": engineer.tp_orders, "tp_followed": engineer.tp_followed, "tp_refused": engineer.tp_refused,
+			"plan_total": engineer.plan_total, "plan_met": engineer.plan_met, "laps": race.laps,
 			"circuit": int(Game.pending.get("circuit", 0)), "stops": pl.pit_stops})
 		hud.results.summary = Game.last_result
 		if selftest:
@@ -497,6 +622,9 @@ func _take_shot(sh: Dictionary) -> void:
 		weather.apply(WeatherSystem.Type.STORM)
 	if sh.get("report", false):
 		engineer.request_report()
+	if sh.get("graph", false):
+		_on_row_clicked(race.order[2])
+		hud.tp_graph.tab = 1
 	if sh.get("pause", false):
 		pause.show_menu()
 	if sh.get("setup", false):

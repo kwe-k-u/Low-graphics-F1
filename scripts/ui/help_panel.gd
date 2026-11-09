@@ -29,7 +29,8 @@ func _draw() -> void:
 	var left := [["W / S", "Throttle / brake (reverse at a stop)"], ["A / D", "Steer"], ["C", "Change camera"],
 		["E", "Cycle weather"], ["R", "Reset to track"], ["L", "Racing line"], ["H / M / F2", "Help / mute / graphics"]]
 	var right := [["P", "Request pit stop"], ["1-4 / T", "Choose tyres (grid = start set)"], ["G", "Ask engineer: strategy"],
-		["[ / ]", "Brake bias back / forward"], ["Tab", "Car setup"], ["Esc", "Pause menu"]]
+		["[ / ]", "Brake bias back / forward"], ["Tab", "Car setup"], ["Esc", "Pause menu"],
+		["Y / U", "Copy / refuse the principal's call"], ["X", "After your race: watch other cars"]]
 	for i in left.size():
 		UiStyle.text(self, left[i][0], Vector2(20, 64 + i * 26), 14, UiStyle.YELLOW)
 		UiStyle.text(self, left[i][1], Vector2(96, 64 + i * 26), 13, UiStyle.TEXT)

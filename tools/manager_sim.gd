@@ -21,9 +21,13 @@ func _manage(m: ManagerCareer, style: String) -> void:
 			if m.sign_driver(best, seat) != "":
 				m.team()["drivers"][seat] = m.pool.pop_at(best)
 	if style == "balanced" or style == "spender":
-		for i in range(0, m.sponsor_offers.size()):
+		var si := 0
+		while si < m.sponsor_offers.size():
+			var i := si
+			si += 1
 			if m.sponsors.size() < m.sponsor_slots() and (style == "spender" or int(m.sponsor_offers[i]["diff"]) <= 1):
 				m.sign_sponsor(i)
+				si -= 1
 	if style == "idle" or style == "reckless":
 		return
 	var reserve := 0.15 if style == "balanced" else 0.0
@@ -148,6 +152,7 @@ func _init() -> void:
 	_negotiation_check()
 	_quali_check()
 	_sponsor_check()
+	_goal_check()
 	m_save_check()
 	quit()
 
@@ -261,3 +266,50 @@ func _sponsor_check() -> void:
 				met[e["diff"]] += 1
 	print("   by kind/difficulty (met, total): ", bykind)
 	print("   comfortable %d/%d, fair %d/%d, ambitious %d/%d" % [met[0], tot[0], met[1], tot[1], met[2], tot[2]])
+
+
+func _goal_check() -> void:
+	print("== targets and morale (F1 mid team, 24 seeds x 4 seasons): average morale / motivation over all races, share of targets met")
+	for style in ["no targets", "realistic", "stretch (+2 places)", "impossible (+5 places)", "realistic + encouragement"]:
+		var morale_sum := 0.0
+		var mot_sum := 0.0
+		var n := 0
+		var met0 := 0
+		var miss0 := 0
+		var lows := 0
+		for sd in 24:
+			var m := ManagerCareer.new_game("G", 2, 2, 4000 + sd)
+			var seasons := 0
+			var guard := 0
+			while seasons < 4 and guard < 200:
+				guard += 1
+				if m.phase == "offers":
+					m.take_offer(m.offers[0])
+					continue
+				if m.phase == "season_end":
+					m.start_next_season()
+					seasons += 1
+					continue
+				_manage(m, "balanced")
+				if style != "no targets":
+					var shift := {"realistic": 0, "stretch (+2 places)": 2, "impossible (+5 places)": 5, "realistic + encouragement": 0}[style] as int
+					var seats: Array = []
+					for seat in 2:
+						var g := m.suggest_goal(seat, 6)
+						g["finish"] = maxi(int(g["finish"]) - shift, 1)
+						seats.append(g)
+					m.weekend = {"set": true, "seats": seats}
+					if style == "realistic + encouragement":
+						m.talk_encourage(0)
+						m.talk_encourage(1)
+				m.record_race(m.sim_race())
+				for d in m.team()["drivers"]:
+					if not d.is_empty():
+						morale_sum += ManagerCareer.morale_of(d)
+						mot_sum += ManagerCareer.motivation_of(d)
+						n += 1
+						if ManagerCareer.morale_of(d) < 30.0:
+							lows += 1
+			met0 += int(m.goal_stats["met"])
+			miss0 += int(m.goal_stats["missed"])
+		print("   %-28s morale %.0f  motivation %.0f  below 30: %d%%  targets met %d%%" % [style, morale_sum / maxf(n, 1.0), mot_sum / maxf(n, 1.0), int(100.0 * lows / maxf(n, 1.0)), int(100.0 * met0 / maxf(met0 + miss0, 1))])

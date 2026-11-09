@@ -157,7 +157,7 @@ func _physics_process(delta: float) -> void:
 		_stewards(delta)
 		_teammate_fights(delta)
 		_apply_orders(delta)
-
+		_sample_gaps(delta)
 	if state == State.RACING and (player.finished or (player.retired and not finish_order.is_empty())):
 		_since_player_finish += delta
 		if finish_order.size() + _retired_count() >= entries.size() or _since_player_finish > 45.0:
@@ -172,6 +172,7 @@ signal team_clash(a: RaceEntry, b: RaceEntry, text: String)
 signal car_failed(e: RaceEntry, kind: String, text: String)
 signal car_damaged(e: RaceEntry, text: String)
 signal order_result(e: RaceEntry, text: String, obeyed: bool)
+signal lap_done(e: RaceEntry)
 
 const TOW_MIN := 5.0       # m behind the car ahead where the wake starts to help
 const TOW_MAX := 38.0      # m: the zone's far end (where the cue starts)
@@ -304,6 +305,33 @@ func force_failure(e: RaceEntry, kind: String) -> void:
 		print("[failure] %s: %s" % [e.name, kind])
 
 
+var _gap_t := 0.0
+
+
+## Every 2 s each car's time gap to the selected (player) car is stored, so the pit wall can show who is gaining.
+func _sample_gaps(delta: float) -> void:
+	_gap_t += delta
+	if _gap_t < 2.0 or player == null:
+		return
+	_gap_t = 0.0
+	for e in entries:
+		e.gap_hist.append(gap_between(e, player))
+		if e.gap_hist.size() > 12:
+			e.gap_hist.pop_front()
+
+
+## Seconds from `ref` to `e` along the track; positive = `e` is ahead of `ref`.
+func gap_between(e: RaceEntry, ref: RaceEntry) -> float:
+	return float(e.total - ref.total) * Track.STEP / maxf(ref.car.forward_speed, 25.0)
+
+
+## Change of the gap over the last ~10 s as seen from the selected car: > 0 means e is pulling away, < 0 closing.
+func gap_trend(e: RaceEntry) -> float:
+	if e.gap_hist.size() < 4:
+		return 0.0
+	return e.gap_hist[e.gap_hist.size() - 1] - e.gap_hist[maxi(e.gap_hist.size() - 6, 0)]
+
+
 func teammate_of(e: RaceEntry) -> RaceEntry:
 	for o in entries:
 		if o != e and o.team_name != "" and o.team_name == e.team_name:
@@ -322,16 +350,26 @@ func team_order(e: RaceEntry, kind: String) -> void:
 		mate.hold_order = false
 		e.let_by = null
 		mate.let_by = null
+		e.protect = false
+		mate.protect = false
 		order_result.emit(e, "Free race: you can race each other, but keep it clean.", true)
 		return
 	var ahead := e if e.total >= mate.total else mate
 	var behind := mate if ahead == e else e
-	var giver := behind if kind == "hold" else ahead      # who has to give way
+	if kind == "protect" and absi(e.position - mate.position) != 1:
+		order_result.emit(e, "Protect only works when your two cars run in consecutive positions.", false)
+		return
+	var giver := behind if (kind == "hold" or kind == "protect") else ahead      # who has to give way
 	var chance := clampf(0.97 - giver.ego / 180.0 - maxf(0.0, 50.0 - giver.chem) / 150.0 + giver.teamwork / 400.0, 0.05, 0.98)
 	giver.orders_given += 1
 	if randf() <= chance:
 		giver.orders_obeyed += 1
-		if kind == "hold":
+		if kind == "protect":
+			e.hold_order = true
+			mate.hold_order = true
+			giver.protect = true
+			order_result.emit(giver, "%s: copy, I'll keep them behind and protect %s." % [giver.name, ahead.name], true)
+		elif kind == "hold":
 			e.hold_order = true
 			mate.hold_order = true
 			order_result.emit(giver, "%s: understood, holding position." % giver.name, true)
@@ -354,7 +392,21 @@ func _apply_orders(delta: float) -> void:
 		if mate == null or mate.retired:
 			e.hold_order = false
 			e.let_by = null
+			e.protect = false
+			e.ai.cover = null
 			continue
+		e.ai.cover = null
+		if e.protect:
+			e.ai.fight = minf(e.ai.fight, 0.985)           # the rear guard runs a touch slower and covers the car chasing
+			var chaser: RaceEntry = null
+			var best := 45.0
+			for o in entries:
+				if o != e and o != mate and not o.in_pit_sequence() and o.total < e.total:
+					var gap_m := float(e.total - o.total) * Track.STEP
+					if gap_m < best:
+						best = gap_m
+						chaser = o
+			e.ai.cover = chaser
 		if e.hold_order and e.total < mate.total and e.car.global_position.distance_to(mate.car.global_position) < 40.0:
 			e.ai.fight = minf(e.ai.fight, 0.93)            # sit behind the teammate
 		if e.let_by != null:
@@ -460,17 +512,22 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 		e.lap_count = crossed
 		if crossed == 0:
 			e.lap_start = race_time             # crossed the line for the first time
+			e.lap_log.append({"lap": 0, "t": race_time, "lt": -1.0, "wear": e.tyres.wear, "pos": e.position, "comp": e.tyres.compound})
 		else:
 			e.last_lap = race_time - e.lap_start
 			e.lap_start = race_time
 			if e.best_lap < 0.0 or e.last_lap < e.best_lap:
 				e.best_lap = e.last_lap
+			e.lap_log.append({"lap": crossed, "t": race_time, "lt": e.last_lap, "wear": e.tyres.wear, "pos": e.position, "comp": e.tyres.compound})
+			lap_done.emit(e)
 			if verbose:
 				print("[lap] %-9s lap %d  %.2fs  %s %.0f%%" % [
 					e.name, crossed, e.last_lap, TyreState.compound_letter(e.tyres.compound), e.tyres.wear * 100.0])
 			if crossed >= laps and not e.finished:
 				e.finished = true
 				e.finish_time = race_time
+				if e.manual:
+					e.manual = false                  # the AI takes the car on its cool-down lap, so the player can watch the rest
 				if not e.mandatory_done():
 					add_penalty(e, MANDATORY_PENALTY, 0, "not using two tyre compounds")
 				finish_order.append(e)
@@ -517,6 +574,7 @@ func _update_pit(e: RaceEntry, n: int, delta: float) -> void:
 			if (d <= 0.8 and speed < 3.0) or d < -2.0:
 				e.pit_state = RaceEntry.Pit.SERVICE
 				e.pit_timer = (STOP_TIME + randf_range(0.0, 0.5) + (1.5 if randf() < 0.1 else 0.0)) * e.pit_mult + 4.0 * e.damage   # a new nose takes time
+				e.stop_len = e.pit_timer
 				e.car.locked = true
 				if verbose:
 					print("[pit] %s stops at %.1fs (lap %d)" % [e.name, race_time, maxi(e.lap_count, 0) + 1])
@@ -529,6 +587,7 @@ func _update_pit(e: RaceEntry, n: int, delta: float) -> void:
 					e.failure = ""
 				e.compounds_used.append(e.next_compound)
 				e.pit_stops += 1
+				e.stop_times.append(e.stop_len)
 				e.car.locked = false
 				e.pit_state = RaceEntry.Pit.EXITING
 		RaceEntry.Pit.EXITING:

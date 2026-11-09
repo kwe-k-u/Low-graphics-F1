@@ -7,6 +7,7 @@ extends Node
 signal radio(text: String, urgency: int)   # urgency: 0 info, 1 important, 2 urgent
 
 const MAX_MESSAGES := 6
+const NOTE_FOR := 9.0
 const WEAR_CALLS: Array[float] = [0.5, 0.7, 0.85]
 
 var race: RaceManager
@@ -23,6 +24,19 @@ var principal := {}                     # staff member calling the strategy
 var strategy := {}                      # the driver's pre-race plan if the team accepted it: {pit_lap}
 var tp_orders := 0                      # pit calls the principal made
 var tp_followed := 0                    # ...that the driver actually followed
+var tp_refused := 0                     # ...that the driver turned down or broke (hurts the relationship with the principal)
+var career_orders := false              # the principal gives instructions during the race (driver career)
+var rapport := 55.0                     # relationship with the principal (shapes his tone)
+var order: Dictionary = {}              # instruction waiting for an answer: {kind, text, born, deadline, mate}
+var plan_total := 0                     # items of the agreed plan that were judged (pace calls, early running, finish target)
+var plan_met := 0
+var _accepted: Dictionary = {}          # instruction the driver agreed to, being verified
+var _orders_issued := 0
+var _last_order := -99.0
+var _plan_hold_ok := 0
+var _plan_hold_n := 0
+var _pace_ok := 0
+var _pace_n := 0
 var _tp_pending := false
 var _tp_stint_called := false
 var _tp_offset := 0
@@ -43,9 +57,129 @@ var _service_start := 0.0
 var _offtrack := 0.0
 var _best_overall := -1.0
 
+# Short driving notes shown on the track map header: {text, born, kind (0 good, 1 tip, 2 warning)}
+var notes: Array[Dictionary] = []
+var _in_corner := false
+var _nc_num := -1
+var _nc_min := 999.0
+var _nc_off := 0.0
+var _nc_slide := 0.0
+var _note_clock := 0.0
+
 
 func _now() -> float:
 	return Time.get_ticks_msec() / 1000.0
+
+
+## A short pointer for the driver (kept to a few words so it can be read at speed).
+func note(text: String, kind := 1) -> void:
+	var t := _now()
+	if not notes.is_empty() and t - float(notes[notes.size() - 1]["born"]) < 3.0 and kind < 2:
+		return
+	notes.append({"text": text, "born": t, "kind": kind})
+	while notes.size() > 8:
+		notes.pop_front()
+
+
+## The principal gives an instruction mid-race. The driver answers with [Y] (copy) or [U] (refuse); some are checked afterwards.
+func _maybe_order(p: RaceEntry) -> void:
+	if not career_orders or race.state != RaceManager.State.RACING or p.finished or p.pit_state != RaceEntry.Pit.NONE:
+		return
+	var t := _now()
+	if not order.is_empty():
+		if t > float(order["deadline"]):
+			tp_refused += 1
+			say("Principal: No answer? I'll take that as a no.", 1)
+			order = {}
+		return
+	if not _accepted.is_empty() or t - _last_order < 35.0 or _orders_issued >= 4:
+		return
+	var lap_now := maxi(p.lap_count, 0) + 1
+	if lap_now < 2 or lap_now > race.laps - 1:
+		return
+	var mate := race.teammate_of(p)
+	var kind := ""
+	var text := ""
+	if mate != null and not mate.retired and not mate.finished and mate.position == p.position + 1 and race.gap_between(p, mate) < 1.8 and randf() < 0.5:
+		kind = "swap"
+		text = "%s is quicker on strategy. Let him through." % mate.name
+	elif p.tyres.wear > 0.5 and race.laps - lap_now >= 3 and randf() < 0.5:
+		kind = "save"
+		text = "Look after the tyres. Ease off for two laps."
+	elif p.position > 1:
+		var ahead := _car_at(p.position - 1)
+		if ahead != null and race.gap_between(ahead, p) < 3.5 and randf() < 0.4:
+			kind = "push"
+			text = "We can catch %s. Push for two laps." % ahead.name
+	if kind == "":
+		return
+	_last_order = t
+	_orders_issued += 1
+	tp_orders += 1
+	order = {"kind": kind, "text": text, "born": t, "deadline": t + 10.0, "mate": mate.name if mate != null else ""}
+	say("%s: %s  [Y] copy  [U] refuse" % [principal.get("name", "Principal"), text], 2)
+
+
+func reply_order(accept: bool) -> void:
+	if order.is_empty():
+		return
+	var o := order
+	order = {}
+	var who: String = principal.get("name", "Principal")
+	if accept:
+		o["laps"] = 0
+		o["start_lap"] = race.player.lap_count
+		o["at"] = _now()
+		_accepted = o
+		say("%s: Good. %s" % [who, "Let me know when he is through." if o["kind"] == "swap" else "Two laps."], 0)
+	else:
+		tp_refused += 1
+		if rapport >= 60.0:
+			say("%s: Understood. Your call - you've earned the benefit of the doubt." % who, 1)
+		elif rapport >= 35.0:
+			say("%s: Fine. But I expect better next time." % who, 1)
+		else:
+			say("%s: Again? We'll talk after the race." % who, 2)
+
+
+## Checks an agreed instruction: a swap needs the teammate ahead within 40 s; pace calls are judged on the lap times.
+func _verify_order(p: RaceEntry) -> void:
+	if _accepted.is_empty():
+		return
+	var o := _accepted
+	var who: String = principal.get("name", "Principal")
+	if o["kind"] == "swap":
+		var mate := race.teammate_of(p)
+		if mate != null and mate.position < p.position:
+			tp_followed += 1
+			say("%s: Thanks for that." % who, 1)
+			_accepted = {}
+		elif _now() - float(o["at"]) > 40.0:
+			tp_refused += 1
+			say("%s: You said you'd let him by!" % who, 2)
+			_accepted = {}
+		return
+	var done := p.lap_count - int(o["start_lap"])
+	if done > int(o["laps"]):
+		o["laps"] = done
+		var best := p.best_lap if p.best_lap > 0.0 else p.last_lap
+		var ok := p.last_lap <= best * 1.006 if o["kind"] == "push" else p.last_lap >= best * 1.004
+		o["ok"] = int(o.get("ok", 0)) + (1 if ok else 0)
+	if int(o["laps"]) >= 2:
+		if int(o.get("ok", 0)) >= 1:
+			tp_followed += 1
+			say("%s: That's what I wanted." % who, 1)
+		else:
+			tp_refused += 1
+			say("%s: That wasn't what I asked for." % who, 1)
+		_accepted = {}
+
+
+func current_note() -> Dictionary:
+	if notes.is_empty():
+		return {}
+	var n: Dictionary = notes[notes.size() - 1]
+	return n if _now() - float(n["born"]) < NOTE_FOR else {}
 
 
 func say(text: String, urgency := 0) -> void:
@@ -146,10 +280,62 @@ func _physics_process(delta: float) -> void:
 		_gap_clock = 0.0
 		_watch_gaps(p)
 		_watch_tp_call(p)
+		_maybe_order(p)
+		_verify_order(p)
 	_watch_track_limits(p, delta)
+	_watch_driving(p, delta)
 
 
 # ----------------------------------------------------------------- watchers
+
+## Corner-by-corner feedback for the driver: where they were too fast, too slow or sliding, plus slipstream and blue-flag calls.
+func _watch_driving(p: RaceEntry, delta: float) -> void:
+	if race.state != RaceManager.State.RACING or p.finished or p.in_pit_sequence() or not p.manual or track.corners.is_empty():
+		return
+	var car := p.car
+	var speed := absf(car.forward_speed)
+	var nc := track.next_corner(p.last_idx)
+	var inside: bool = bool(nc["inside"])
+	var num := int(nc["corner"]["number"])
+	if inside:
+		if not _in_corner or _nc_num != num:
+			_in_corner = true
+			_nc_num = num
+			_nc_min = 999.0
+			_nc_off = 0.0
+			_nc_slide = 0.0
+		_nc_min = minf(_nc_min, speed)
+		if track.lateral_distance(car.global_position, p.last_idx) > Track.WIDTH * 0.5 + 0.5:
+			_nc_off += delta
+		if car.slip > 1.6 and speed > 25.0:
+			_nc_slide += delta
+	elif _in_corner:
+		_in_corner = false
+		var adv := 0.0
+		for ci in track.corners.size():
+			if int(track.corners[ci]["number"]) == _nc_num:
+				adv = tele.advised_min(ci) if tele != null else 0.0
+		if _nc_off > 0.5:
+			note("T%d: too fast. Brake earlier." % _nc_num, 2)
+		elif _nc_slide > 0.6:
+			note("T%d: sliding. Smooth inputs." % _nc_num, 1)
+		elif adv > 0.0 and _nc_min < adv * 0.82:
+			note("T%d: too slow. Brake later." % _nc_num, 1)
+		elif adv > 0.0 and _nc_min >= adv * 0.95 and randf() < 0.35:
+			note("T%d: good." % _nc_num, 0)
+	_note_clock += delta
+	if _note_clock < 0.5:
+		return
+	_note_clock = 0.0
+	if not inside and p.tow_target != null and p.tow < 0.2 and p.tow_dist < 75.0 and speed > 55.0 and _can("tow_note", 25.0):
+		note("Tuck in behind %s. Slipstream." % UiStyle.code_for(p.tow_target.name), 1)
+	var n := track.samples.size()
+	for o in race.entries:
+		if o != p and not o.finished and not o.in_pit_sequence() and o.total - p.total >= n - 150:
+			var rel := p.car.to_local(o.car.global_position)
+			if rel.z < 0.0 and rel.z > -60.0 and _can("blue_" + o.name, 18.0):
+				note("Blue flag. Let %s by." % UiStyle.code_for(o.name), 2)
+				break
 
 func _watch_state(p: RaceEntry) -> void:
 	if race.state == _prev_state:
@@ -164,6 +350,7 @@ func _watch_state(p: RaceEntry) -> void:
 		RaceManager.State.RACING:
 			say("Lights out and away we go!", 1)
 		RaceManager.State.FINISHED:
+			finish_plan(p)
 			var pen := " Time penalties total +%ds." % int(p.penalty) if p.penalty > 0.0 else ""
 			say("Chequered flag! You finish P%d.%s" % [p.position, pen], 1)
 
@@ -184,10 +371,57 @@ func _watch_laps(p: RaceEntry) -> void:
 		tag = " Personal best."
 	var gaps := _neighbour_gaps(p)
 	say("Lap %d done: %s.%s You're P%d. %s" % [lap, Hud.fmt_time(p.last_lap), tag, p.position, gaps], 0)
+	_plan_calls(p, lap)
 	if lap == race.laps - 1:
 		say("Final lap. Bring it home.", 1)
 	elif lap == int(ceil(race.laps / 2.0)) and not p.mandatory_done() and not p.pit_request and weather.wetness < 0.3:
 		say("Reminder: you must use a second compound or take +%ds. %s" % [int(RaceManager.MANDATORY_PENALTY), _plan_sentence()], 1)
+
+
+## The agreed plan from the strategy meeting: pace calls, the early-running position and the finish target.
+func _plan_calls(p: RaceEntry, lap: int) -> void:
+	if not strategy.get("accepted", false):
+		return
+	var nxt := lap + 1
+	var who: String = principal.get("name", "Principal")
+	for pc in strategy.get("pace", []):
+		if nxt == int(pc["from"]):
+			say("%s: %s from now until lap %d, as agreed." % [who, "Push" if pc["mode"] == "push" else "Save the tyres", int(pc["to"])], 1)
+		elif nxt == int(pc["to"]) + 1:
+			say("%s: Back to a normal pace." % who, 0)
+		if lap >= int(pc["from"]) and lap <= int(pc["to"]):
+			var best := p.best_lap if p.best_lap > 0.0 else p.last_lap
+			var ok := p.last_lap <= best * 1.006 if pc["mode"] == "push" else p.last_lap >= best * 1.004
+			_pace_n += 1
+			_pace_ok += 1 if ok else 0
+	var p1_pos := int(strategy.get("p1_pos", 0))
+	var p1_to := int(strategy.get("p1_to", 0))
+	var target := int(strategy.get("target", 0))
+	if p1_pos > 0 and lap <= p1_to:
+		_plan_hold_n += 1
+		_plan_hold_ok += 1 if p.position <= p1_pos else 0
+		if nxt <= p1_to and lap % 2 == 0:
+			say("Plan: hold P%d until lap %d. You are P%d." % [p1_pos, p1_to, p.position], 0)
+	elif target > 0 and (lap % 3 == 0 or nxt == race.laps):
+		say("Plan: finish P%d. You are P%d." % [target, p.position], 0)
+
+
+## Called when the race ends: judges the agreed plan.
+func finish_plan(p: RaceEntry) -> void:
+	if not strategy.get("accepted", false) or strategy.get("partial", false):
+		return
+	var who: String = principal.get("name", "Principal")
+	if _pace_n > 0:
+		plan_total += 1
+		plan_met += 1 if float(_pace_ok) / float(_pace_n) >= 0.5 else 0
+	if int(strategy.get("p1_pos", 0)) > 0 and _plan_hold_n > 0:
+		plan_total += 1
+		plan_met += 1 if float(_plan_hold_ok) / float(_plan_hold_n) >= 0.7 else 0
+	if int(strategy.get("target", 0)) > 0:
+		plan_total += 1
+		var hit := p.finished and p.position <= int(strategy["target"])
+		plan_met += 1 if hit else 0
+		say("%s: Target P%d %s - you finished P%d." % [who, int(strategy["target"]), "reached" if hit else "missed", p.position], 1)
 
 
 func _watch_tyres(p: RaceEntry) -> void:
@@ -239,6 +473,7 @@ func _watch_pit(p: RaceEntry) -> void:
 		elif p.pit_state == RaceEntry.Pit.NONE:
 			if _tp_pending:
 				_tp_pending = false
+				tp_refused += 1
 				say("You're ignoring the call? Your choice. Stay out.", 1)
 			else:
 				say("Stay out, stay out. Pit cancelled.", 0)
@@ -368,7 +603,16 @@ func _recompute_plan() -> void:
 		note = "Tyres won't make the flag: pit around lap %d." % pit_lap
 	else:
 		note = "Rules satisfied and the tyres will last: no more stops."
-	if pit_lap > 0 and wet < 0.3 and cur != TyreState.Compound.WET:
+	if strategy.get("accepted", false) and strategy.has("stops") and wet < 0.3 and cur != TyreState.Compound.WET:
+		var stops: Array = strategy["stops"]
+		if p.pit_stops < stops.size():
+			pit_lap = clampi(int(stops[p.pit_stops]["lap"]), 1, maxi(race.laps - 1, 1))
+			next = int(stops[p.pit_stops]["tyre"])
+			note = "As agreed: stop %d of %d on lap %d for %s." % [p.pit_stops + 1, stops.size(), pit_lap, TyreState.compound_name(next)]
+		else:
+			pit_lap = -1
+			note = "All agreed stops are done. Stay out."
+	elif pit_lap > 0 and wet < 0.3 and cur != TyreState.Compound.WET:
 		if strategy.has("pit_lap") and p.pit_stops == 0:            # the driver's agreed plan
 			pit_lap = clampi(int(strategy["pit_lap"]), 1, maxi(race.laps - 1, 1))
 			note = "As agreed before the race: pit around lap %d for %s." % [pit_lap, TyreState.compound_name(next)]

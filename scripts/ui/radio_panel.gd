@@ -28,6 +28,16 @@ func _draw() -> void:
 		return
 	var now := Time.get_ticks_msec() / 1000.0
 	var y := 0.0
+	if not engineer.order.is_empty():
+		var o: Dictionary = engineer.order
+		var left := clampf((float(o["deadline"]) - now) / 10.0, 0.0, 1.0)
+		UiStyle.panel(self, Rect2(0, 0, W, 78), Color(0.10, 0.07, 0.02, 0.94), 8, UiStyle.YELLOW, 2)
+		UiStyle.text(self, "PRINCIPAL'S INSTRUCTION", Vector2(14, 18), 11, UiStyle.YELLOW)
+		draw_multiline_string(_font, Vector2(14, 38), String(o["text"]), HORIZONTAL_ALIGNMENT_LEFT, W - 28.0, 16, 2, Color.WHITE)
+		UiStyle.text(self, "[Y] copy      [U] refuse", Vector2(14, 70), 13, UiStyle.TEXT)
+		draw_rect(Rect2(W - 160, 62, 146, 6), Color(0.2, 0.2, 0.2))
+		draw_rect(Rect2(W - 160, 62, 146.0 * left, 6), UiStyle.YELLOW)
+		y = 86.0
 	# newest at the top; show up to 3 recent
 	var shown := 0
 	for i in range(engineer.messages.size() - 1, -1, -1):

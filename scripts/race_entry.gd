@@ -27,6 +27,12 @@ var let_by_t := 0.0
 var orders_given := 0
 var orders_obeyed := 0
 var orders_refused := 0
+var protect := false        # team order: defend the teammate ahead from the cars behind
+var lap_log: Array[Dictionary] = []     # one row per timed lap: {lap, t (race time at the line), lt, wear, pos, comp}
+var stop_times: Array[float] = []       # stationary time of each pit stop
+var stop_len := 0.0
+var gap_hist: Array[float] = []         # seconds to the selected car, sampled every 2 s (+ = this car is ahead)
+var plan_goal := {}                     # Team Principal targets for this driver (see TargetTracker)
 var tp_team := false        # Team Principal mode: this car belongs to the human principal (pit calls are theirs)
 var box := 0                # pit box / grid slot
 

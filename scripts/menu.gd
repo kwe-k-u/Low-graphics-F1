@@ -46,8 +46,19 @@ func _ready() -> void:
 				d["team"] = 20
 				d["skill"] = 0.7
 			print("[manager] test chemistry: %.0f" % Game.manager.chemistry(Game.manager.team()))
+		var tm := Game.manager
+		var tl := Circuits.laps_for(tm.circuit_for_round(), 5, Game.lap_level)
+		tm.weekend = {"set": true, "seats": [tm.suggest_goal(0, tl), tm.suggest_goal(1, tl)]}   # test hook: targets on, with an early-running plan
+		tm.weekend["seats"][0]["p1_pos"] = 7
+		tm.weekend["seats"][0]["p1_to"] = 2
+		tm.weekend["seats"][0]["finish"] = 3
+		tm.weekend["seats"][1]["rival"] = tm.rival_candidates()[0]
 		Game.in_manager_flow = true
 		Game.start_manager_race.call_deferred()
+		return
+	if "--practice-test" in args:
+		Game.career = Career.new_game("Test Driver", Career.starting_offers()[0])
+		Game.start_practice.call_deferred()
 		return
 	if "--career-test" in args:
 		Game.career = Career.new_game("Test Driver", Career.starting_offers()[0])
@@ -96,9 +107,13 @@ func _screen(title: String, subtitle := "") -> VBoxContainer:
 	for side in ["left", "right", "top", "bottom"]:
 		m.add_theme_constant_override("margin_" + side, 22 if side in ["top", "bottom"] else (48 if side == "left" else 36))
 	_content.add_child(m)
+	var sc := ScrollContainer.new()                  # tall screens scroll instead of running off a small window
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	m.add_child(sc)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 12)
-	m.add_child(v)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(v)
 	var t := _label(v, title, 40, UiStyle.TEXT)
 	t.add_theme_constant_override("outline_size", 0)
 	if subtitle != "":
@@ -394,6 +409,7 @@ func _show_hub() -> void:
 	d.add_child(UiTheme.make_bar(c.reputation / 100.0, UiStyle.PURPLE, 280))
 	_row(d, "Money", "$%s" % Career.fmt_money(c.money), UiStyle.YELLOW)
 	_row(d, "Team credits", Career.fmt_money(c.credits), UiStyle.GREEN)
+	_row(d, "Principal rapport", "%s  (%d)" % [Career.rapport_label(c.rapport), int(c.rapport)], UiStyle.GREEN if c.rapport >= 55.0 else (UiStyle.YELLOW if c.rapport >= 35.0 else UiStyle.RED))
 	_row(d, "Licence", "%d / 12 points" % c.licence, UiStyle.TEXT if c.licence > 4 else UiStyle.RED)
 	var tm := c.teammate()
 	if not tm.is_empty():
@@ -556,34 +572,112 @@ func _show_history() -> void:
 func _show_strategy() -> void:
 	var c := Game.career
 	var laps := Circuits.laps_for(c.circuit_for_round(), int(c.series()["laps"]), Game.lap_level)
+	var dry := c.weather_for_round() < 2
 	var tp: Dictionary = c.staff.get("principal", Staff.default_member("principal"))
-	var v := _screen("STRATEGY MEETING", "%s at %s, %d laps. Principal: %s." % [c.series()["short"], c.venue(), laps, tp["name"]])
-	var chance := c.strategy_influence()
-	_label(v, "Your say in team decisions: %d%%  (reputation %.0f, role %s)" % [int(chance * 100.0), c.reputation, c.contract["role"]], 18, UiStyle.YELLOW)
-	_label(v, "A lead driver with a strong reputation usually gets their way; a new driver often does not.", 14, UiStyle.DIM)
-	_label(v, "Starting tyre", 15, UiStyle.DIM)
+	var v := _screen("STRATEGY MEETING", "%s at %s, %d laps, %s. Principal: %s." % [c.series()["short"], c.venue(), laps, "dry" if dry else "WET", tp["name"]])
+	var info := _label(v, "", 17, UiStyle.YELLOW)
+	var notes := _label(v, "", 13, UiStyle.DIM)
+	notes.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	notes.custom_minimum_size = Vector2(900, 0)
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 16)
+	v.add_child(cols)
+	var left := _card(cols, "PIT STOPS", 470)
+	_label(left, "Starting tyre", 14, UiStyle.DIM)
 	var tyre := OptionButton.new()
 	for i in TyreState.DATA.size():
 		tyre.add_item(TyreState.compound_name(i))
 	tyre.select(TyreState.Compound.MEDIUM)
-	tyre.custom_minimum_size = Vector2(300, 42)
-	v.add_child(tyre)
-	_label(v, "Pit stop on lap", 15, UiStyle.DIM)
-	var lap_pick := SpinBox.new()
-	lap_pick.min_value = 1
-	lap_pick.max_value = maxi(laps - 1, 1)
-	lap_pick.value = maxi(laps / 2, 1)
-	lap_pick.custom_minimum_size = Vector2(300, 42)
-	v.add_child(lap_pick)
+	tyre.custom_minimum_size = Vector2(300, 38)
+	left.add_child(tyre)
+	_label(left, "Number of stops", 14, UiStyle.DIM)
+	var nstops := OptionButton.new()
+	for i in 4:
+		nstops.add_item("%d stop%s" % [i, "" if i == 1 else "s"])
+	nstops.select(1)
+	nstops.custom_minimum_size = Vector2(300, 38)
+	left.add_child(nstops)
+	var stop_rows: Array = []
+	for i in 3:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		left.add_child(row)
+		_label(row, "Stop %d: lap" % (i + 1), 14, UiStyle.DIM)
+		var lp := SpinBox.new()
+		lp.min_value = 1
+		lp.max_value = maxi(laps - 1, 1)
+		lp.value = clampi(int(float(laps) * float(i + 1) / 3.0 + 0.5) if i > 0 else laps / 2, 1, maxi(laps - 1, 1))
+		lp.custom_minimum_size = Vector2(90, 34)
+		row.add_child(lp)
+		_label(row, "tyre", 14, UiStyle.DIM)
+		var tb := OptionButton.new()
+		for k in TyreState.DATA.size():
+			tb.add_item(TyreState.compound_name(k))
+		tb.select(TyreState.Compound.HARD)
+		tb.custom_minimum_size = Vector2(140, 34)
+		row.add_child(tb)
+		stop_rows.append({"row": row, "lap": lp, "tyre": tb})
+	var right := _card(cols, "PACE AND TARGETS", 470)
+	var pace_rows: Array = []
+	for i in 2:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		right.add_child(row)
+		var mb := OptionButton.new()
+		for n in ["No pace call", "Push", "Save tyres"]:
+			mb.add_item(n)
+		mb.custom_minimum_size = Vector2(140, 34)
+		row.add_child(mb)
+		_label(row, "laps", 14, UiStyle.DIM)
+		var a := SpinBox.new()
+		a.min_value = 1
+		a.max_value = laps
+		a.value = 2 if i == 0 else maxi(laps - 3, 1)
+		a.custom_minimum_size = Vector2(80, 34)
+		row.add_child(a)
+		_label(row, "to", 14, UiStyle.DIM)
+		var b := SpinBox.new()
+		b.min_value = 1
+		b.max_value = laps
+		b.value = mini(4, laps) if i == 0 else laps - 1
+		b.custom_minimum_size = Vector2(80, 34)
+		row.add_child(b)
+		pace_rows.append({"mode": mb, "from": a, "to": b})
+	var exp_pos := c.expected_position()
+	var tgt := _spin_row(right, "Finish target: P (0 = none, car says P%d)" % exp_pos, 0, 8, 0)
+	var hp := _spin_row(right, "Early running: hold P (0 = none)", 0, 8, 0)
+	var hl := _spin_row(right, "... until lap", 0, maxi(laps - 1, 1), mini(4, maxi(laps - 1, 1)))
+	var build := func() -> Dictionary:
+		var stops: Array = []
+		for i in nstops.selected:
+			stops.append({"lap": int(stop_rows[i]["lap"].value), "tyre": stop_rows[i]["tyre"].selected})
+		stops.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return int(x["lap"]) < int(y["lap"]))
+		var pace: Array = []
+		for pr in pace_rows:
+			if pr["mode"].selected > 0 and int(pr["to"].value) >= int(pr["from"].value):
+				pace.append({"mode": "push" if pr["mode"].selected == 1 else "save", "from": int(pr["from"].value), "to": int(pr["to"].value)})
+		return {"start": tyre.selected, "stops": stops, "pace": pace, "target": int(tgt.value), "p1_pos": int(hp.value), "p1_to": int(hl.value) if int(hp.value) > 0 else 0}
+	var recalc := func(_x: Variant = 0) -> void:
+		for i in 3:
+			stop_rows[i]["row"].visible = i < nstops.selected
+		var a: Dictionary = c.plan_assessment(build.call(), dry)
+		info.text = "Chance the team runs your plan: %d%%   (base say %d%%, rapport with the principal: %s %d)" % [int(float(a["chance"]) * 100.0), int(c.strategy_influence() * 100.0), Career.rapport_label(c.rapport), int(c.rapport)]
+		notes.text = "  ".join(a["notes"]) if not a["notes"].is_empty() else "A sensible plan: the principal has no objections."
+	nstops.item_selected.connect(recalc)
+	tgt.value_changed.connect(recalc)
+	for pr in pace_rows:
+		pr["mode"].item_selected.connect(recalc)
+	recalc.call()
 	var msg := _label(v, "", 18, UiStyle.TEXT)
 	if not c.strategy.is_empty():
-		msg.text = "Agreed: start on %s%s." % [TyreState.compound_name(int(c.strategy["start"])),
-			(", pit around lap %d" % int(c.strategy["pit_lap"])) if c.strategy.has("pit_lap") else " (the team's plan)"]
-	var propose := _btn(v, "Propose this strategy", func() -> void:
-		var res := c.propose_strategy(tyre.selected, int(lap_pick.value))
+		msg.text = "Agreed: start on %s%s%s." % [TyreState.compound_name(int(c.strategy["start"])),
+			(", %d stop%s" % [c.strategy["stops"].size(), "" if c.strategy["stops"].size() == 1 else "s"]) if c.strategy.has("stops") else "",
+			" (partly: the team keeps its own pace calls)" if c.strategy.get("partial", false) else (" (the team's plan)" if not c.strategy.get("accepted", false) else "")]
+	var propose := _btn(v, "Propose this plan", func() -> void:
+		var res := c.propose_strategy_plan(build.call(), dry)
 		msg.text = String(res["message"])
-		msg.add_theme_color_override("font_color", UiStyle.GREEN if res["accepted"] else UiStyle.RED)
-		c.save())
+		msg.add_theme_color_override("font_color", UiStyle.GREEN if res["status"] == "accepted" else (UiStyle.YELLOW if res["status"] == "partial" else UiStyle.RED))
+		c.save(), 300)
 	_btn(v, "Back", _show_hub, 160)
 	_focus(propose)
 
@@ -829,6 +923,12 @@ func _demo_shots(dir: String) -> void:
 	mg.sign_sponsor(0)
 	_show_mgr_sponsors()
 	await _snap(dir, "g4d_sponsors")
+	_show_mgr_weekend()
+	await _snap(dir, "g4e_weekend")
+	_show_mgr_targets()
+	await _snap(dir, "g4f_targets")
+	_show_mgr_talk(0, _show_mgr_drivers, "", mg.driver_feedback(0))
+	await _snap(dir, "g4g_talk")
 	_show_mgr_staff()
 	await _snap(dir, "g5_staff")
 	for k in 3:
@@ -974,6 +1074,8 @@ func _show_mgr_hub() -> void:
 			_label(c1, "Seat %d: EMPTY - sign a driver" % (seat + 1), 15, UiStyle.RED)
 		else:
 			_label(c1, "%s  skill %d  age %d  %dy" % [d["name"], int(float(d["skill"]) * 100.0), int(d["age"]), int(d["years"])], 15)
+			_label(c1, "      %s  (morale %d, motivation %d)" % [ManagerCareer.mood_label(ManagerCareer.morale_of(d)), int(ManagerCareer.morale_of(d)), int(ManagerCareer.motivation_of(d))], 12,
+				UiStyle.GREEN if ManagerCareer.morale_of(d) >= 55.0 else (UiStyle.YELLOW if ManagerCareer.morale_of(d) >= 35.0 else UiStyle.RED))
 
 	var c2 := _card(cols, "NEXT RACE", 420)
 	_label(c2, "Round %d: %s" % [m.round_idx + 1, m.venue()], 20, UiStyle.TEXT)
@@ -991,7 +1093,7 @@ func _show_mgr_hub() -> void:
 		Game.save_prefs())
 	c2.add_child(lap)
 	var ready := m.seats_filled()
-	var go := _btn(c2, "Race weekend: qualifying and race", func() -> void: _show_mgr_quali(), 0, not ready)
+	var go := _btn(c2, "Race weekend: plan, qualifying and race", func() -> void: _show_mgr_weekend(), 0, not ready)
 	_btn(c2, "Simulate the race", func() -> void:
 		var res := m.record_race(m.sim_race())
 		m.save()
@@ -1015,6 +1117,7 @@ func _show_mgr_hub() -> void:
 	_btn(bar, "Drivers", _show_mgr_drivers)
 	_btn(bar, "Staff", _show_mgr_staff)
 	_btn(bar, "Sponsors", _show_mgr_sponsors)
+	_btn(bar, "Season targets", _show_mgr_targets)
 	_btn(bar, "Standings", _show_mgr_standings)
 	_btn(bar, "History", _show_mgr_history)
 	_btn(bar, "Main menu", func() -> void:
@@ -1101,6 +1204,8 @@ func _show_mgr_drivers() -> void:
 		else:
 			_driver_line(h, d)
 			_label(h, "%dy left" % int(d["years"]), 15, UiStyle.DIM)
+			var tseat := seat
+			_btn(h, "Talk  (%s)" % ManagerCareer.mood_label(ManagerCareer.morale_of(d)), func() -> void: _show_mgr_talk(tseat, _show_mgr_drivers))
 			var s := seat
 			_btn(h, "Extend 2y  ($%s)" % ManagerCareer.fmt(int(d["wage"]) / 4), func() -> void:
 				var e := m.extend_driver(s)
@@ -1208,6 +1313,15 @@ func _show_mgr_result() -> void:
 	_row(card, "Costs", "-$%s   (wages and running costs)" % ManagerCareer.fmt(int(r["cost"])), UiStyle.RED)
 	var bd := float(r["board"])
 	_row(card, "Board", "%+.0f  (now %d%%)" % [bd, int(m.board)], UiStyle.GREEN if bd >= 0.0 else UiStyle.RED)
+	var gl: Array = r.get("goals", [])
+	if not gl.is_empty():
+		_label(v, "DRIVER TARGETS AND MORALE", 13, UiStyle.ACCENT)
+		for gd in gl:
+			var gdict: Dictionary = gd
+			_label(v, "%s  -  morale %d (%+.0f)  %s" % [gdict["name"], int(gdict["morale"]), float(gdict["morale_delta"]), ManagerCareer.mood_label(float(gdict["morale"]))], 15,
+				UiStyle.GREEN if float(gdict["morale_delta"]) >= 0.0 else UiStyle.RED)
+			for it in gdict["items"]:
+				_label(v, "      %s  %s" % ["met   " if it["met"] else "MISSED", it["text"]], 13, UiStyle.GREEN if it["met"] else UiStyle.RED)
 	_label(v, "CONSTRUCTORS", 13, UiStyle.ACCENT)
 	var tt := m.team_table()
 	var shown: Array[Dictionary] = []
@@ -1230,6 +1344,10 @@ func _show_mgr_season_end() -> void:
 	_row(card, "Budget", "$%s   (+$%s season bonus)" % [ManagerCareer.fmt(m.money), ManagerCareer.fmt(int(h["bonus"]))])
 	_row(card, "Board", "%d%% confidence" % int(m.board), UiStyle.GREEN if m.board >= 50.0 else UiStyle.YELLOW)
 	_row(card, "Reputation", "%d" % int(m.reputation))
+	if not m.last_season_goals.is_empty():
+		_label(v, "YOUR OWN SEASON TARGETS", 13, UiStyle.ACCENT)
+		for it in m.last_season_goals:
+			_label(v, "%s  %s" % ["met   " if it["met"] else "MISSED", it["text"]], 14, UiStyle.GREEN if it["met"] else UiStyle.RED)
 	var first: Button = null
 	if not m.offers.is_empty():
 		_label(v, "A bigger job is on offer:", 18, UiStyle.YELLOW)
@@ -1442,3 +1560,179 @@ func _show_mgr_sponsors() -> void:
 		sb.custom_minimum_size.y = 30.0
 	var back := _btn(v, "Back", _show_mgr_hub, 200)
 	_focus(back)
+
+
+# ---------------------------------------------------------------- targets, weekend plan and driver talks
+
+func _spin_row(parent: Control, text: String, lo: float, hi: float, val: float, step := 1.0) -> SpinBox:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	parent.add_child(h)
+	var l := _label(h, text, 15, UiStyle.DIM)
+	l.custom_minimum_size = Vector2(330, 0)
+	var sb := SpinBox.new()
+	sb.min_value = lo
+	sb.max_value = hi
+	sb.step = step
+	sb.value = val
+	sb.custom_minimum_size = Vector2(120, 34)
+	h.add_child(sb)
+	return sb
+
+
+func _show_mgr_weekend() -> void:
+	var m := Game.manager
+	var laps := Circuits.laps_for(m.circuit_for_round(), 5, Game.lap_level)
+	var v := _screen("WEEKEND PLAN  -  %s" % m.venue().to_upper(), "Targets for each driver. Realistic ones build morale, impossible ones wear it down. In the race your drivers push when they are behind the plan.")
+	var wet := m.weather_for_round() >= 2
+	_label(v, "Round %d   |   %d laps   |   forecast: %s" % [m.round_idx + 1, laps, "RAIN" if wet else "dry"], 16, UiStyle.YELLOW if wet else UiStyle.DIM)
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 16)
+	v.add_child(cols)
+	var ctrl: Array = []
+	var nmax := m.teams.size() * 2
+	var rivals := m.rival_candidates()
+	for seat in 2:
+		var d: Dictionary = m.team()["drivers"][seat]
+		var g: Dictionary = (m.weekend["seats"][seat] if m.weekend.get("set", false) else m.suggest_goal(seat, laps))
+		var card := _card(cols, String(d["name"]).to_upper(), 580, Color(m.team()["color"]))
+		var mo := ManagerCareer.morale_of(d)
+		_label(card, "Morale %d (%s)   |   motivation %d   |   realistic finish P%d" % [int(mo), ManagerCareer.mood_label(mo), int(ManagerCareer.motivation_of(d)), m.expected_pos(d)], 14,
+			UiStyle.GREEN if mo >= 55.0 else (UiStyle.YELLOW if mo >= 35.0 else UiStyle.RED))
+		var q := _spin_row(card, "Qualify P or better", 1, nmax, int(g["quali"]))
+		var hp := _spin_row(card, "Early laps: hold P (0 = no early plan)", 0, nmax, int(g["p1_pos"]))
+		var hl := _spin_row(card, "... until lap", 0, maxi(laps - 1, 1), int(g["p1_to"]))
+		var fin := _spin_row(card, "Finish P or better", 1, nmax, int(g["finish"]))
+		var flo := _spin_row(card, "Never fall to P (0 = off)", 0, nmax, int(g["floor"]))
+		var rl := _label(card, "Beat this rival", 15, UiStyle.DIM)
+		var rv := OptionButton.new()
+		rv.add_item("No rival target")
+		for nm in rivals:
+			rv.add_item(nm)
+		var ri := rivals.find(String(g.get("rival", "")))
+		rv.select(ri + 1 if ri >= 0 else 0)
+		rv.custom_minimum_size = Vector2(0, 38)
+		card.add_child(rv)
+		rl.visible = false
+		var verdict := _label(card, "", 15, UiStyle.YELLOW)
+		var upd := func(_x: float = 0.0) -> void:
+			var e := m.expected_pos(d)
+			verdict.text = "Qualifying: %s   |   finish: %s%s" % [ManagerCareer.ambition_label(int(q.value), e), ManagerCareer.ambition_label(int(fin.value), e),
+				("   |   early plan: " + ManagerCareer.ambition_label(int(hp.value), e)) if int(hp.value) > 0 else ""]
+		q.value_changed.connect(upd)
+		fin.value_changed.connect(upd)
+		hp.value_changed.connect(upd)
+		upd.call()
+		var tseat := seat
+		_btn(card, "Talk to %s" % String(d["name"]).get_slice(" ", 0), func() -> void: _show_mgr_talk(tseat, _show_mgr_weekend))
+		ctrl.append({"q": q, "hp": hp, "hl": hl, "fin": fin, "flo": flo, "rv": rv})
+	var collect := func() -> Dictionary:
+		var seats: Array = []
+		for c in ctrl:
+			var hp_v := int(c["hp"].value)
+			seats.append({"quali": int(c["q"].value), "finish": int(c["fin"].value), "p1_pos": hp_v, "p1_to": int(c["hl"].value) if hp_v > 0 else 0,
+				"floor": int(c["flo"].value), "rival": "" if c["rv"].selected <= 0 else rivals[c["rv"].selected - 1]})
+		return {"set": true, "seats": seats}
+	var go := _btn(v, "Confirm the plan and go to qualifying", func() -> void:
+		m.weekend = collect.call()
+		m.save()
+		_show_mgr_quali(), 460)
+	_btn(v, "No targets this weekend", func() -> void:
+		m.weekend = {}
+		_show_mgr_quali(), 460)
+	_btn(v, "Back", _show_mgr_hub, 200)
+	_focus(go)
+
+
+func _show_mgr_targets() -> void:
+	var m := Game.manager
+	var t: Dictionary = m.season_targets
+	var v := _screen("SEASON TARGETS  -  %s" % m.team()["name"], "Your own goals for the year, on top of the board's. Meet them and the board and drivers are pleased; miss them and morale suffers.")
+	_label(v, "Board objective: constructors' P%d or better.   Strength says P%d.   Targets set: %s" % [m.objective, m.strength_rank(m.player_team), "yes" if t.get("set", false) else "not yet"], 16, UiStyle.YELLOW)
+	var card := _card(v, "TARGETS", 760)
+	var ctrl := {}
+	var nmax := m.teams.size() * 2
+	var drv: Array = []
+	var rivs: Array = []
+	var rivals := m.rival_candidates()
+	for seat in 2:
+		var d: Dictionary = m.team()["drivers"][seat]
+		if d.is_empty():
+			continue
+		drv.append(_spin_row(card, "%s: top N in the drivers' table (realistic P%d)" % [d["name"], m.expected_pos(d)], 1, nmax, int(t["driver"][seat])))
+		var rl := _label(card, "      ... and finish ahead of:", 14, UiStyle.DIM)
+		var rv := OptionButton.new()
+		rv.add_item("No rival target")
+		for nm in rivals:
+			rv.add_item(nm)
+		var ri := rivals.find(String(t["driver_rival"][seat]))
+		rv.select(ri + 1 if ri >= 0 else 0)
+		rv.custom_minimum_size = Vector2(0, 36)
+		card.add_child(rv)
+		rl.visible = true
+		rivs.append(rv)
+	var cons := _spin_row(card, "Constructors' table: P or better", 1, m.teams.size(), int(t["constructors"]))
+	var pts := _spin_row(card, "Minimum team points (expected %d)" % int(m._expected_points()), 0, 2000, int(t["points"]), 5.0)
+	var pod := _spin_row(card, "Minimum podium finishes", 0, 60, int(t["podiums"]))
+	var pit := _spin_row(card, "Average pit stop at most (seconds)", 1.5, 6.0, float(t["pit_avg"]), 0.1)
+	_label(card, "NOW:  %d points, %d podiums, %s" % [int(m.team_pts.get(m.team()["name"], 0)), int(m.season_stats["podiums"]),
+		("average stop %.2f s" % (float(m.season_stats.get("pit_sum", 0.0)) / float(maxi(int(m.season_stats.get("pit_n", 0)), 1)))) if int(m.season_stats.get("pit_n", 0)) > 0 else "no pit stops yet"], 14, UiStyle.DIM)
+	var save := _btn(v, "Save the season targets", func() -> void:
+		var dl: Array = []
+		var rl2: Array = []
+		for i in drv.size():
+			dl.append(int(drv[i].value))
+			rl2.append("" if rivs[i].selected <= 0 else rivals[rivs[i].selected - 1])
+		while dl.size() < 2:
+			dl.append(5)
+			rl2.append("")
+		m.season_targets = {"set": true, "driver": dl, "driver_rival": rl2, "constructors": int(cons.value), "points": int(pts.value), "podiums": int(pod.value), "pit_avg": float(pit.value)}
+		m.save()
+		_show_mgr_hub(), 360)
+	_btn(v, "Clear the targets", func() -> void:
+		m.season_targets = m.default_season_targets()
+		m.save()
+		_show_mgr_hub(), 360)
+	_btn(v, "Back", _show_mgr_hub, 200)
+	_focus(save)
+
+
+## Talk to one of your drivers: encourage, give a hard team talk, or ask how he feels. One talk per driver per weekend.
+func _show_mgr_talk(seat: int, back: Callable, message := "", feedback: Array = []) -> void:
+	var m := Game.manager
+	var d: Dictionary = m.team()["drivers"][seat]
+	var v := _screen("TALK TO %s" % String(d["name"]).to_upper(), "A word from the principal. Encouragement lifts morale; a hard talk can fire a driver up, or backfire. Asking is free.")
+	var card := _card(v, "HOW HE FEELS", 640, Color(m.team()["color"]))
+	var mo := ManagerCareer.morale_of(d)
+	var h1 := HBoxContainer.new()
+	card.add_child(h1)
+	_label(h1, "Morale      ", 15, UiStyle.DIM)
+	h1.add_child(UiTheme.make_bar(mo / 100.0, UiStyle.GREEN if mo >= 55.0 else (UiStyle.YELLOW if mo >= 35.0 else UiStyle.RED), 240))
+	_label(h1, "   %d  %s" % [int(mo), ManagerCareer.mood_label(mo)], 15)
+	var h2 := HBoxContainer.new()
+	card.add_child(h2)
+	_label(h2, "Motivation  ", 15, UiStyle.DIM)
+	h2.add_child(UiTheme.make_bar(ManagerCareer.motivation_of(d) / 100.0, UiStyle.BLUE, 240))
+	_label(h2, "   %d" % int(ManagerCareer.motivation_of(d)), 15)
+	_label(card, "Motivation drives how hard he pushes to meet targets and how fast he develops. Morale below 35 drags it down.", 12, UiStyle.DIM)
+	if message != "":
+		var ml := _label(v, message, 17, UiStyle.YELLOW)
+		ml.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		ml.custom_minimum_size = Vector2(640, 0)
+	var used := m.talk_used(seat)
+	var again := func(res: Dictionary) -> void:
+		m.save()
+		_show_mgr_talk(seat, back, String(res["message"]))
+	_btn(v, "Encourage him", func() -> void: again.call(m.talk_encourage(seat)), 420, used)
+	_btn(v, "Hard team talk  (%d%% to land well)" % int(m.hard_talk_chance(seat) * 100.0), func() -> void: again.call(m.talk_hard(seat)), 420, used)
+	_btn(v, "Ask for his feedback", func() -> void: _show_mgr_talk(seat, back, message, m.driver_feedback(seat)), 420)
+	if used:
+		_label(v, "You have already spoken to him this weekend.", 14, UiStyle.DIM)
+	if not feedback.is_empty():
+		var fc := _card(v, "FEEDBACK", 640)
+		for line in feedback:
+			var fl := _label(fc, "- " + String(line), 15)
+			fl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			fl.custom_minimum_size = Vector2(620, 0)
+	var bk := _btn(v, "Back", back, 200)
+	_focus(bk)

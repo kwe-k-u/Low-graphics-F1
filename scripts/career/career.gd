@@ -35,6 +35,7 @@ var trained_round := -1
 var staff := {}                  # role -> {name, exp, judg, salary}
 var upgrades := {"engine": 0, "aero": 0, "chassis": 0}
 var form := 0.0                  # recent results vs expectation, -0.08 .. +0.08 (feeds expected performance)
+var rapport := 55.0              # relationship with the team principal, 0..100: obeying his calls builds it, refusing them costs it
 var licence := 12                # licence points; lose them all and you miss a race
 var practice_bonus := 0.0        # grip bonus for the next race from a good practice session
 var practiced_round := -1
@@ -322,7 +323,62 @@ func strategy_influence() -> float:
 		bonus = 0.08
 	elif role.contains("Lead rookie"):
 		bonus = 0.03
-	return clampf(0.10 + 0.40 * reputation / 100.0 + bonus + 0.12 * (rating - 55.0) / 45.0 + 0.02 * (season - 1), 0.08, 0.92)
+	return clampf(0.10 + 0.40 * reputation / 100.0 + bonus + 0.12 * (rating - 55.0) / 45.0 + 0.02 * (season - 1) + 0.16 * (rapport - 50.0) / 50.0, 0.08, 0.92)
+
+
+static func rapport_label(v: float) -> String:
+	if v >= 75.0:
+		return "Trusted"
+	if v >= 55.0:
+		return "Good"
+	if v >= 35.0:
+		return "Strained"
+	return "Broken"
+
+
+## How willing the team is to run a detailed plan from the driver: the usual say in decisions, less for extra stops, skipping
+## the compound rule, bold targets and pace calls. Returns {chance, notes}.
+func plan_assessment(plan: Dictionary, dry: bool) -> Dictionary:
+	var chance := strategy_influence()
+	var notes: Array[String] = []
+	var stops: Array = plan.get("stops", [])
+	if stops.size() > 1:
+		chance -= 0.05 * float(stops.size() - 1)
+		notes.append("Extra stops: the team dislikes losing track position (-%d%%)." % int(5 * (stops.size() - 1)))
+	if stops.is_empty() and dry:
+		chance -= 0.20
+		notes.append("No stop means the +10 s compound penalty (-20%).")
+	var exp_pos := expected_position()
+	var target := int(plan.get("target", 0))
+	if target > 0 and exp_pos - target >= 2:
+		var pen := minf(0.05 * float(exp_pos - target - 1), 0.2)
+		chance -= pen
+		notes.append("P%d is well above the car's P%d (-%d%%)." % [target, exp_pos, int(pen * 100.0)])
+	var calls: Array = plan.get("pace", [])
+	if not calls.is_empty():
+		chance -= 0.03 * float(calls.size())
+		notes.append("Pace calls: the principal likes to make those (-%d%%)." % (3 * calls.size()))
+	return {"chance": clampf(chance, 0.05, 0.92), "notes": notes}
+
+
+## The full strategy meeting. Accepted outright, or the team keeps your stops and tyres but runs its own pace calls, or it says no.
+func propose_strategy_plan(plan: Dictionary, dry: bool, roll := -1.0) -> Dictionary:
+	var a := plan_assessment(plan, dry)
+	var chance: float = a["chance"]
+	var r := roll if roll >= 0.0 else randf()
+	var tp: Dictionary = staff.get("principal", Staff.default_member("principal"))
+	var stops: Array = plan.get("stops", [])
+	var first_lap := int(stops[0]["lap"]) if not stops.is_empty() else -1
+	if r <= chance:
+		strategy = plan.duplicate(true)
+		strategy["accepted"] = true
+		strategy["pit_lap"] = first_lap
+		return {"status": "accepted", "chance": chance, "message": "%s: Alright, we'll go with your plan." % tp["name"]}
+	if r <= chance + 0.15 and (not plan.get("pace", []).is_empty() or int(plan.get("target", 0)) > 0):
+		strategy = {"start": plan["start"], "stops": stops.duplicate(true), "accepted": true, "partial": true, "pit_lap": first_lap}
+		return {"status": "partial", "chance": chance, "message": "%s: We'll take your stops and tyres, but the pace and targets are ours." % tp["name"]}
+	strategy = {"start": TyreState.Compound.MEDIUM, "accepted": false}
+	return {"status": "rejected", "chance": chance, "message": "%s: Thanks, but we're running our own strategy. Medium tyres to start." % tp["name"]}
 
 
 func propose_strategy(start: int, pit_lap: int, roll := -1.0) -> Dictionary:
@@ -364,7 +420,7 @@ func record_race(order: Array[Dictionary], extra := {}) -> Dictionary:
 	money += prize + pay - wages
 	# Team credits: the team's results (both cars) plus following the principal's instructions.
 	var base_credit := float(s["prize"]) * 0.5
-	var team_credit := int(base_credit * (0.3 + 1.1 * float(team_pts) / 43.0) / 100.0) * 100
+	var team_credit := int(base_credit * (0.3 + 1.1 * float(team_pts) / 43.0) * (0.85 + 0.30 * rapport / 100.0) / 100.0) * 100
 	var orders := int(extra.get("tp_orders", 0))
 	var followed := int(extra.get("tp_followed", 0))
 	var obey_bonus := 0
@@ -375,6 +431,22 @@ func record_race(order: Array[Dictionary], extra := {}) -> Dictionary:
 	reputation = clampf(reputation + clampf(delta * 1.3, -3.0, 4.5) + (2.0 if pos == 1 and finished else 0.0), 0.0, 100.0)
 	rating = clampf(rating + clampf(delta * 0.18, -0.3, 0.6), 30.0, 98.0)
 	form = clampf(form * 0.7 + delta * 0.012, -0.08, 0.08)
+	# Relationship with the principal: following his calls builds trust, refusing costs it (less if you were proved right).
+	var refused := int(extra.get("tp_refused", 0))
+	var rap := 2.0 * float(followed) - 4.0 * float(refused)
+	if refused > 0:
+		rap += (1.5 if delta > 0.5 else (-1.0 if delta < -0.5 else 0.0)) * float(refused)
+	var plan_total := int(extra.get("plan_total", 0))
+	var plan_met := int(extra.get("plan_met", 0))
+	rap += 2.0 * float(plan_met) - 1.5 * float(plan_total - plan_met)
+	rap += clampf(delta * 0.4, -1.5, 1.5)
+	rap += (50.0 - rapport) * 0.04
+	var rap0 := rapport
+	rapport = clampf(rapport + rap, 0.0, 100.0)
+	if absf(rapport - rap0) >= 0.5:
+		news.insert(0, "Relationship with the principal: %s (%+.0f)." % [rapport_label(rapport), rapport - rap0])
+	if plan_met > 0:
+		credits += int(base_credit * 0.08 * float(plan_met) / 100.0) * 100
 	var lost := int(extra.get("licence_lost", 0))
 	if lost > 0:
 		licence -= lost
@@ -398,7 +470,7 @@ func record_race(order: Array[Dictionary], extra := {}) -> Dictionary:
 	if round_idx >= int(s["rounds"]):
 		_end_season()
 	return {"pos": pos, "points": pts_gained, "prize": prize, "pay": pay, "expected": exp_pos, "credits": team_credit,
-		"obey_bonus": obey_bonus, "orders": orders, "followed": followed, "wages": wages}
+		"obey_bonus": obey_bonus, "orders": orders, "followed": followed, "wages": wages, "refused": refused, "rapport": rapport}
 
 
 func standings_table() -> Array[Dictionary]:
@@ -555,7 +627,7 @@ func generate_offers() -> void:
 func negotiation_ceiling(offer: Dictionary, years: int) -> int:
 	var pos := player_standing()
 	var leverage := clampf(reputation / 100.0 * 0.6 + rating / 100.0 * 0.3 + (0.15 if pos <= 3 else 0.0), 0.0, 1.0)
-	var c := float(offer["salary"]) * (0.85 + 0.55 * leverage) * (1.04 - 0.03 * years)
+	var c := float(offer["salary"]) * (0.85 + 0.55 * leverage) * (1.04 - 0.03 * years) * (1.0 + 0.05 * (rapport - 50.0) / 50.0)
 	return int(maxf(c, float(offer["salary"]) * 1.03) / 1000.0) * 1000      # there is always a little room
 
 
@@ -637,7 +709,7 @@ func to_dict() -> Dictionary:
 		"series_idx": series_idx, "round_idx": round_idx, "contract": contract, "points": points, "results": results,
 		"history": history, "news": news, "phase": phase, "offers": offers, "trained_round": trained_round,
 		"credits": credits, "week_step": week_step, "staff": staff, "upgrades": upgrades, "form": form, "licence": licence,
-		"practice_bonus": practice_bonus, "practiced_round": practiced_round, "race_log": race_log, "strategy": strategy}
+		"practice_bonus": practice_bonus, "practiced_round": practiced_round, "race_log": race_log, "strategy": strategy, "rapport": rapport}
 
 
 static func from_dict(d: Dictionary) -> Career:
@@ -655,6 +727,7 @@ static func from_dict(d: Dictionary) -> Career:
 	c.phase = d.get("phase", "hub")
 	c.trained_round = int(d.get("trained_round", -1))
 	c.form = float(d.get("form", 0.0))
+	c.rapport = float(d.get("rapport", 55.0))
 	c.licence = int(d.get("licence", 12))
 	c.practice_bonus = float(d.get("practice_bonus", 0.0))
 	c.practiced_round = int(d.get("practiced_round", -1))

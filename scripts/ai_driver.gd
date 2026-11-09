@@ -20,6 +20,9 @@ var limp := 1.0          # gearbox/hydraulics trouble
 var fight := 1.0         # below 1 while fighting a teammate
 var pace := 1.0          # team-principal instruction: 0.95 conserve .. 1.0 standard .. 1.04 push
 var lane := 0.0          # preferred lateral offset in metres (+ right)
+var cover: RaceEntry = null     # team order "protect": mirror this chaser's side of the track
+var line_call := {}      # Team Principal call for one corner: {corner, side (+1 inside, -1 outside), seen}
+var line_bonus := 1.0    # tiny pace effect of the called line while it is being driven
 
 var _avoid := 0.0
 var _stuck_t := 0.0
@@ -71,11 +74,28 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 	# --- Traffic: nudge sideways around slower cars ahead, back off if close.
 	var avoid_target := 0.0
 	var traffic_speed := INF
+	var yield_to := false
 	for other in race.entries:
 		if other.car == car:
 			continue
 		var ol := car.to_local(other.car.global_position)  # +z ahead, +x left
 		var ov := other.car.forward_speed
+		var lap_gap := other.total - entry.total        # >= one lap: that car is about to lap us
+		if not other.finished and not other.in_pit_sequence() and lap_gap >= n - 150 and not entry.finished:
+			# A lapping car is coming through: keep out of its way (move off the racing line and lift a little).
+			if ol.z < 0.0 and ol.z > -55.0 and absf(ol.x) < 4.0:
+				yield_to = true
+				var go_r := ol.x > 0.0
+				avoid_target = 3.8 if go_r else -3.8
+			continue
+		if not entry.finished and not other.finished and entry.total - other.total >= n - 150:
+			# We are the lapping car: pass on the side, no need to match their speed until very close.
+			if ol.z > 0.0 and ol.z < 30.0 and absf(ol.x) < 2.8:
+				var pass_r := ol.x > 0.0
+				avoid_target = 3.0 if pass_r else -3.0
+				if ol.z < 9.0:
+					traffic_speed = minf(traffic_speed, ov * 0.98 + sqrt(2.0 * A_BRAKE * maxf(ol.z - 5.0, 0.0)))
+			continue
 		var detect := 24.0 + maxf(speed - ov, 0.0) * 1.5    # look further when closing fast
 		if ol.z > 0.0 and ol.z < detect and absf(ol.x) < 2.6:
 			var go_right := ol.x > 0.0                     # other car is on our left -> go right
@@ -92,12 +112,27 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 	var look := 8.0 + speed * 0.45
 	var ti := (idx + int(look / Track.STEP) + 1) % n
 	var lateral := 6.0 if approaching_pit else clampf(lane + _avoid, -5.5, 5.5)
+	line_bonus = 1.0
+	if not approaching_pit:
+		if cover != null:
+			lateral = clampf((cover.car.global_position - track.samples[idx]).dot(track.right_at(idx)), -5.0, 5.0)
+		if not line_call.is_empty():
+			var nc := track.next_corner(idx)
+			if not nc.is_empty():
+				var cn: Dictionary = nc["corner"]
+				if int(cn["number"]) == int(line_call["corner"]):
+					if bool(nc["inside"]) or float(nc["distance"]) < 150.0:
+						line_call["seen"] = true
+						lateral = clampf(float(cn["dir"]) * float(line_call["side"]) * 3.6, -5.0, 5.0)
+						line_bonus = 1.006 if int(line_call["side"]) > 0 else 0.994
+				elif bool(line_call.get("seen", false)):
+					line_call = {}
 	_steer_to(track.samples[ti] + track.right_at(ti) * lateral, look)
 
 	# --- Speed profile: slow enough for every corner we can still brake for.
 	# Cornering speed from the car's real grip: v^2 * kappa = mu * g * (1 + downforce / weight).
 	var wet_margin := 1.0 - 0.3 * race.weather.wetness          # slides are harder to catch in the wet
-	var mu := Car.MU0 * car.grip * skill * pace * fight * limp * GRIP_FRACTION * wet_margin
+	var mu := Car.MU0 * car.grip * skill * pace * fight * limp * GRIP_FRACTION * wet_margin * line_bonus * (0.93 if yield_to else 1.0)
 	var aero := mu * car.downforce_k / Car.MASS
 	var target_speed := Car.TOP_SPEED
 	for j in LOOKAHEAD_SAMPLES:

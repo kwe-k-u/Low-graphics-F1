@@ -14,7 +14,7 @@ var race: RaceManager
 var track: Track
 var weather: WeatherSystem
 var line: RacingLine
-
+var engineer: RaceEngineer
 var _origin := Vector2(W * 0.5, HEAD_H + MAP_H * 0.72)
 
 
@@ -28,7 +28,7 @@ func _process(_delta: float) -> void:
 	queue_redraw()
 
 
-func _severity_color(radius: float) -> Color:
+static func severity_color(radius: float) -> Color:
 	if radius < 70.0:
 		return Color(1.0, 0.30, 0.25)
 	if radius < 115.0:
@@ -36,7 +36,7 @@ func _severity_color(radius: float) -> Color:
 	return Color(1.0, 0.88, 0.25)
 
 
-func _severity_name(radius: float) -> String:
+static func severity_name(radius: float) -> String:
 	if radius < 70.0:
 		return "Slow"
 	if radius < 115.0:
@@ -100,7 +100,7 @@ func _draw() -> void:
 		var rel := ((apex - idx + n + n / 2) % n) - n / 2
 		if rel < -SAMPLES_BEHIND or rel > SAMPLES_AHEAD:
 			continue
-		var col := _severity_color(c["radius"])
+		var col := severity_color(c["radius"])
 		var seg := PackedVector2Array()
 		for i in range(int(c["start"]), int(c["end"]) + 1):
 			seg.append(_to_map(track.samples[i % n], origin_w, fwd, right))
@@ -131,20 +131,18 @@ func _draw() -> void:
 	draw_colored_polygon(tri, Color.WHITE)
 	draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]), Color(0, 0, 0, 0.8), 1.5, true)
 
-	# --- header: next corner
+	# --- header: the race engineer's short driving notes (the next-corner readout lives on the dash)
 	UiStyle.panel(self, Rect2(0, 0, W, HEAD_H), Color(0.02, 0.03, 0.05, 0.94), 10)
-	var nc := track.next_corner(idx)
-	if not nc.is_empty():
-		var c: Dictionary = nc["corner"]
-		var dist: float = nc["distance"]
-		var rad: float = c["radius"]
-		var side := "RIGHT" if int(c["dir"]) > 0 else "LEFT"
-		var head := "IN TURN %d  %s" % [c["number"], side] if bool(nc["inside"]) else "NEXT  TURN %d  %s" % [c["number"], side]
-		UiStyle.text(self, head, Vector2(10, 16), 13, _severity_color(rad))
-		var hint := "%s  R%d m" % [_severity_name(rad), int(rad)]
-		if not bool(nc["inside"]):
-			UiStyle.text(self, "%d m" % int(round(dist / 10.0) * 10.0), Vector2(W - 10, 16), 15, UiStyle.TEXT, HORIZONTAL_ALIGNMENT_RIGHT, 80)
-		UiStyle.text(self, hint + "   ~%d km/h" % _advised_for(c), Vector2(10, 31), 11, UiStyle.DIM)
+	var note := engineer.current_note() if engineer != null else {}
+	if note.is_empty():
+		UiStyle.text(self, "ENGINEER", Vector2(10, 15), 10, UiStyle.DIM)
+		UiStyle.text(self, "Nothing to add.", Vector2(10, 30), 13, UiStyle.DIM)
+	else:
+		var ncol := [UiStyle.GREEN, UiStyle.YELLOW, UiStyle.RED][clampi(int(note["kind"]), 0, 2)] as Color
+		var fade := clampf((engineer.NOTE_FOR - (Time.get_ticks_msec() / 1000.0 - float(note["born"]))) / 1.5, 0.0, 1.0)
+		ncol.a = fade
+		UiStyle.text(self, "ENGINEER", Vector2(10, 15), 10, Color(ncol.r, ncol.g, ncol.b, 0.8 * fade))
+		UiStyle.text(self, String(note["text"]), Vector2(10, 30), 14, Color(1, 1, 1, fade))
 	UiStyle.panel(self, Rect2(0, 0, W, HEAD_H + MAP_H), Color(0, 0, 0, 0), 10, Color(0.3, 0.33, 0.4, 0.9), 1)
 
 

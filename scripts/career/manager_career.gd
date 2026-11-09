@@ -40,6 +40,12 @@ var sponsors: Array = []                    # signed deals
 var sponsor_offers: Array = []              # deals on the table this season
 var season_stats := {"podiums": 0, "wins": 0}
 var sponsor_log: Array = []                 # settled deals {diff, kind, met} (for balance tools)
+var season_targets := {}                    # the principal's own goals for the season (see default_season_targets)
+var weekend := {}                           # this round's targets: {set, seats: [{quali, finish, p1_to, p1_pos, floor, rival}, ...]}
+var talks := {}                             # driver name -> true once spoken to this round
+var last_goals: Array = []                  # per-driver target results of the most recent race
+var last_season_goals: Array = []           # results of the season targets, shown at the end of the season
+var goal_stats := {"met": 0, "missed": 0}   # balance tools
 
 const SACK_AT := 18.0
 const QUALI_PLANS: Array[String] = ["Safe lap", "Balanced", "Push to the limit"]
@@ -114,7 +120,7 @@ func _gen_driver(r: RandomNumberGenerator, name: String, level: float) -> Dictio
 	var skill := clampf(0.55 + level * 0.20 + r.randf_range(-0.10, 0.10), 0.40, 0.95)
 	var pot := clampf(skill + maxf(0.0, (29 - age) * 0.012) + r.randf_range(0.0, 0.05), skill, 0.98)
 	return {"name": name, "skill": skill, "pot": pot, "age": age, "years": r.randi_range(1, 3), "wage": driver_wage(skill, series_idx),
-		"ego": r.randi_range(20, 95), "team": r.randi_range(20, 95)}
+		"ego": r.randi_range(20, 95), "team": r.randi_range(20, 95), "morale": 62.0, "motivation": float(40 + abs(hash(name)) % 41), "streak": 0}
 
 
 ## Builds the whole league for the current series. `keep` = the player's drivers who come along.
@@ -159,7 +165,13 @@ func _new_season_setup() -> void:
 		# The board remembers: expectations follow the team's standing and last result, not just today's strength.
 		expect = int(round((float(base_rank(player_team)) + float(history[history.size() - 1]["rank"])) / 2.0))
 	objective = clampi(expect - ambition, 1, teams.size())
-	season_stats = {"podiums": 0, "wins": 0}
+	season_stats = {"podiums": 0, "wins": 0, "pit_sum": 0.0, "pit_n": 0}
+	season_targets = default_season_targets()
+	weekend = {}
+	talks = {}
+	for d in team()["drivers"]:
+		if not d.is_empty():
+			d["morale"] = morale_of(d) + (62.0 - morale_of(d)) * 0.3          # a new season is a fresh start, partly
 	phase = "hub"
 	_update_principal()
 	_gen_sponsor_offers()
@@ -337,7 +349,8 @@ func grid_specs() -> Array[Dictionary]:
 				continue
 			var skill := float(d["skill"])
 			specs.append({"name": d["name"], "color": Color(String(t["color"])), "is_player": mine and seat == 0, "team": t["name"],
-				"tp": mine, "ai_controlled": mine, "ai_skill": 0.86 + 0.12 * skill, "chem": chemistry(t),
+				"tp": mine, "ai_controlled": mine, "ai_skill": (0.86 + 0.12 * skill) * (0.985 + 0.03 * motivation_of(d) / 100.0) if mine else 0.86 + 0.12 * skill,
+				"motivation": motivation_of(d), "morale": morale_of(d), "chem": chemistry(t),
 				"reliability": reliability(t), "ego": float(d["ego"]), "teamwork": float(d["team"]), "pit_mult": ResearchTree.pit_mult(t["research"]), "wear_mult": ResearchTree.wear_mult(t["research"]),
 				"power": float(s["power"]) * (0.92 + 0.16 * qn) * (1.0 + DEV_STEP * int(dev["engine"])),
 				"grip": float(s["grip"]) * (0.97 + 0.06 * qn) * (1.0 + DEV_STEP * int(dev["chassis"])),
@@ -351,8 +364,9 @@ func grid_specs() -> Array[Dictionary]:
 
 func race_config(level := 0) -> Dictionary:
 	var c := circuit_for_round()
-	return {"mode": "manager", "grid": grid_specs(), "laps": Circuits.laps_for(c, 5, level), "weather": weather_for_round(),
-		"circuit": c, "venue": venue(), "team": team()["name"]}
+	var laps := Circuits.laps_for(c, 5, level)
+	return {"mode": "manager", "grid": grid_specs(), "laps": laps, "weather": weather_for_round(),
+		"circuit": c, "venue": venue(), "team": team()["name"], "goals": weekend_goals(laps)}
 
 
 ## Quick result without driving the race: the same strengths plus luck. Order = [{name, finished}].
@@ -365,7 +379,7 @@ func sim_race() -> Array[Dictionary]:
 			if d.is_empty():
 				continue
 			var sev := clampf((50.0 - chemistry(t)) / 50.0, 0.0, 1.0)
-			var perf := car_rating(t) * CAR_W + float(d["skill"]) * SKILL_W + r.randfn(0.0, 0.10) - 0.04 * sev
+			var perf := car_rating(t) * CAR_W + float(d["skill"]) * SKILL_W + r.randfn(0.0, 0.10) - 0.04 * sev + (motivation_of(d) - 50.0) / 50.0 * 0.01
 			scored.append({"name": d["name"], "finished": r.randf() > 0.045 * reliability(t) + 0.10 * sev, "perf": perf})
 	scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a["finished"] != b["finished"]:
@@ -443,6 +457,15 @@ func record_race(order: Array[Dictionary], extra := {}) -> Dictionary:
 	var obeyed := int(extra.get("orders_obeyed", 0))
 	if obeyed > 0:
 		board = clampf(board + 0.5 * obeyed, 0.0, 100.0)
+	for x in extra.get("pit_times", []):
+		season_stats["pit_sum"] = float(season_stats.get("pit_sum", 0.0)) + float(x)
+		season_stats["pit_n"] = int(season_stats.get("pit_n", 0)) + 1
+	var goals: Dictionary = extra.get("goals", {})
+	if goals.is_empty() and weekend.get("set", false):
+		goals = goals_from_order(order)
+	res["goals"] = apply_goal_results(goals, order)
+	talks = {}
+	weekend = {}
 	res["orders"] = int(extra.get("orders_given", 0))
 	res["obeyed"] = obeyed
 	res["refused"] = refused
@@ -765,6 +788,8 @@ func extend_driver(seat: int) -> String:
 	if d.is_empty():
 		return "No driver in that seat."
 	var cost := int(d["wage"]) / 4
+	if morale_of(d) < 30.0:
+		return "%s is unhappy and will not talk about a new contract until things improve." % d["name"]
 	if money < cost:
 		return "You can't afford $%s." % fmt(cost)
 	money -= cost
@@ -775,6 +800,7 @@ func extend_driver(seat: int) -> String:
 # ---------------------------------------------------------------- season end
 
 func _end_season() -> void:
+	last_season_goals = evaluate_season_targets()
 	_settle_sponsors()
 	for t in teams:
 		t["tension"] = int(int(t.get("tension", 0)) / 2)
@@ -831,6 +857,8 @@ func _age_drivers() -> void:
 		var d: Dictionary = pair[0]
 		d["age"] = int(d["age"]) + 1
 		var grow := 1.0 + ((0.9 * coach_q + ResearchTree.growth_bonus(team()["research"])) if pair[1] else 0.0)
+		if pair[1]:
+			grow *= 0.6 + 0.8 * motivation_of(d) / 100.0               # a motivated driver develops faster
 		if int(d["age"]) < 29:
 			d["skill"] = minf(float(d["skill"]) + (float(d["pot"]) - float(d["skill"])) * 0.3 * grow + r.randf_range(-0.01, 0.015), 0.98)
 		elif int(d["age"]) >= 33:
@@ -951,7 +979,8 @@ func to_dict() -> Dictionary:
 		"player_team": player_team, "money": money, "reputation": reputation, "board": board, "objective": objective,
 		"teams": teams, "pool": pool, "staff": staff, "driver_pts": driver_pts, "team_pts": team_pts, "race_log": race_log,
 		"history": history, "news": news, "phase": phase, "offers": offers, "sacked": sacked, "seed_v": seed_v,
-		"quali_grid": quali_grid, "quali_result": quali_result, "sponsors": sponsors, "sponsor_offers": sponsor_offers, "season_stats": season_stats}
+		"quali_grid": quali_grid, "quali_result": quali_result, "sponsors": sponsors, "sponsor_offers": sponsor_offers, "season_stats": season_stats,
+		"season_targets": season_targets, "weekend": weekend, "talks": talks, "last_goals": last_goals, "last_season_goals": last_season_goals}
 
 
 static func from_dict(d: Dictionary) -> ManagerCareer:
@@ -982,6 +1011,11 @@ static func from_dict(d: Dictionary) -> ManagerCareer:
 	m.sponsors = d.get("sponsors", [])
 	m.sponsor_offers = d.get("sponsor_offers", [])
 	m.season_stats = d.get("season_stats", {"podiums": 0, "wins": 0})
+	m.season_targets = d.get("season_targets", {})
+	m.weekend = d.get("weekend", {})
+	m.talks = d.get("talks", {})
+	m.last_goals = d.get("last_goals", [])
+	m.last_season_goals = d.get("last_season_goals", [])
 	if m.teams.is_empty() or m.player_team >= m.teams.size() or not m.staff.has("principal"):
 		return null
 	var mr := RandomNumberGenerator.new()
@@ -1026,3 +1060,297 @@ static func load_saved() -> ManagerCareer:
 static func delete_save() -> void:
 	if has_save():
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
+
+
+# ---------------------------------------------------------------- morale, motivation, targets and talks
+
+static func morale_of(d: Dictionary) -> float:
+	return float(d.get("morale", 62.0))
+
+
+static func motivation_of(d: Dictionary) -> float:
+	return float(d.get("motivation", 55.0))
+
+
+static func mood_label(v: float) -> String:
+	if v >= 75.0:
+		return "Buzzing"
+	if v >= 55.0:
+		return "Content"
+	if v >= 35.0:
+		return "Frustrated"
+	return "Demoralised"
+
+
+## Where this driver should realistically finish today: his rank by car and skill among every driver in the league.
+func expected_pos(d: Dictionary) -> int:
+	var mine := 0.0
+	var rank := 1
+	for t in teams:
+		for o in t["drivers"]:
+			if not o.is_empty() and o["name"] == d["name"]:
+				mine = car_rating(t) * CAR_W + float(o["skill"]) * SKILL_W
+	for t in teams:
+		for o in t["drivers"]:
+			if not o.is_empty() and o["name"] != d["name"] and car_rating(t) * CAR_W + float(o["skill"]) * SKILL_W > mine:
+				rank += 1
+	return rank
+
+
+static func ambition_label(target: int, expected: int) -> String:
+	var diff := expected - target
+	if diff <= -2:
+		return "Easy"
+	if diff <= 0:
+		return "Realistic"
+	if diff <= 2:
+		return "Stretch"
+	return "Unrealistic"
+
+
+func rival_candidates() -> Array[String]:
+	var out: Array[String] = []
+	for i in teams.size():
+		if i != player_team:
+			for d in teams[i]["drivers"]:
+				if not d.is_empty():
+					out.append(String(d["name"]))
+	return out
+
+
+func default_season_targets() -> Dictionary:
+	var drv: Array = []
+	for seat in 2:
+		var d: Dictionary = team()["drivers"][seat]
+		drv.append(expected_pos(d) if not d.is_empty() else 5)
+	var pit := ResearchTree.pit_mult(team()["research"])
+	return {"set": false, "driver": drv, "driver_rival": ["", ""], "constructors": objective, "points": int(_expected_points()),
+		"podiums": maxi(1, int(round(float(rounds_total()) * 0.5 * pow(0.8, float(strength_rank(player_team) - 1))))),
+		"pit_avg": snappedf(2.95 * pit + 0.1, 0.1)}
+
+
+## Sensible targets for a driver: finish where the car and driver say, with a floor a few places lower.
+func suggest_goal(seat: int, laps: int) -> Dictionary:
+	var d: Dictionary = team()["drivers"][seat]
+	var e := expected_pos(d) if not d.is_empty() else 5
+	return {"quali": e, "finish": e, "p1_to": 0, "p1_pos": 0, "floor": mini(e + 3, teams.size() * 2), "rival": "", "expected": e}
+
+
+func weekend_goals(laps: int) -> Dictionary:
+	var out := {}
+	if not weekend.get("set", false):
+		return out
+	for seat in 2:
+		var d: Dictionary = team()["drivers"][seat]
+		if d.is_empty() or seat >= weekend["seats"].size():
+			continue
+		var g: Dictionary = (weekend["seats"][seat] as Dictionary).duplicate()
+		g["p1_to"] = mini(int(g.get("p1_to", 0)), maxi(laps - 1, 0))
+		g["expected"] = expected_pos(d)
+		out[d["name"]] = g
+	return out
+
+
+## Result items for the targets that can be judged from a finishing order alone (used when the race is simulated).
+func goals_from_order(order: Array[Dictionary]) -> Dictionary:
+	var res := {}
+	var goals := weekend_goals(0)
+	for nm in goals:
+		var g: Dictionary = goals[nm]
+		var pos := 0
+		var rpos := 0
+		var rfin := false
+		for i in order.size():
+			if order[i]["name"] == nm:
+				pos = i + 1 if order[i]["finished"] else 0
+			if order[i]["name"] == String(g.get("rival", "")):
+				rpos = i + 1
+				rfin = order[i]["finished"]
+		var items: Array = []
+		var qpos := quali_grid.find(nm) + 1
+		if qpos > 0 and int(g.get("quali", 0)) > 0:
+			items.append({"kind": "quali", "met": qpos <= int(g["quali"]), "text": "Qualify P%d or better (P%d)" % [g["quali"], qpos], "w": 1.0})
+		items.append({"kind": "finish", "met": pos > 0 and pos <= int(g["finish"]), "text": "Finish P%d or better (%s)" % [g["finish"], ("P%d" % pos) if pos > 0 else "DNF"], "w": 2.0})
+		if String(g.get("rival", "")) != "":
+			items.append({"kind": "rival", "met": pos > 0 and (rpos == 0 or not rfin or pos < rpos), "text": "Beat %s" % g["rival"], "w": 1.0})
+		res[nm] = items
+	return res
+
+
+func _driver_by_name(nm: String) -> Dictionary:
+	for d in team()["drivers"]:
+		if not d.is_empty() and d["name"] == nm:
+			return d
+	return {}
+
+
+## Morale and motivation after a race. `goals` = {driver: [{kind, met, text, w}]} (from the race or goals_from_order).
+## Missing targets hurts, and keeps hurting more the longer it goes on; low morale drags motivation down with it.
+func apply_goal_results(goals: Dictionary, order: Array[Dictionary]) -> Array:
+	var out: Array = []
+	for seat in 2:
+		var d: Dictionary = team()["drivers"][seat]
+		if d.is_empty():
+			continue
+		var nm: String = d["name"]
+		var items: Array = goals.get(nm, [])
+		var m0 := morale_of(d)
+		var delta := 0.0
+		# Baseline: how the result compares with what the car and driver should deliver.
+		var pos := 0
+		for i in order.size():
+			if order[i]["name"] == nm:
+				pos = i + 1 if order[i]["finished"] else 0
+		delta += clampf(float(expected_pos(d) - pos) * 0.8, -3.0, 3.0) if pos > 0 else -3.0
+		if not items.is_empty():
+			var score := 0.0
+			var wsum := 0.0
+			for it in items:
+				var w: float = it["w"]
+				wsum += w
+				score += w if it["met"] else -w
+				goal_stats["met" if it["met"] else "missed"] = int(goal_stats["met" if it["met"] else "missed"]) + 1
+			var norm := score / maxf(wsum, 0.1)
+			var streak := int(d.get("streak", 0))
+			if norm < 0.0:
+				streak += 1
+				delta += 7.0 * norm * (1.0 + 0.25 * float(mini(streak - 1, 4)))
+			else:
+				streak = maxi(streak - 1, 0) if norm < 0.5 else 0
+				delta += 7.0 * norm
+			d["streak"] = streak
+		delta += (60.0 - m0) * 0.04                                  # moods settle back over time
+		d["morale"] = clampf(m0 + delta, 0.0, 100.0)
+		var mot0 := motivation_of(d)
+		var mot := mot0 + (morale_of(d) - 50.0) * 0.06 - (3.0 if morale_of(d) < 35.0 else 0.0)
+		d["motivation"] = clampf(mot, 0.0, 100.0)
+		out.append({"name": nm, "items": items, "morale": morale_of(d), "morale_delta": morale_of(d) - m0, "motivation": motivation_of(d)})
+		if not items.is_empty() or absf(delta) > 0.5:
+			news.append("%s: morale %s%.0f (%s)." % [nm, "+" if delta >= 0.0 else "", morale_of(d) - m0, mood_label(morale_of(d))])
+	last_goals = out
+	return out
+
+
+## Judge the season targets at the end of the year. Returns [{text, met, value, w, kind}] and moves the board and the drivers.
+func evaluate_season_targets() -> Array:
+	var t := season_targets
+	var out: Array = []
+	if not t.get("set", false):
+		return out
+	var dt := driver_table()
+	var dboard := 0.0
+	for seat in 2:
+		var d: Dictionary = team()["drivers"][seat]
+		if d.is_empty():
+			continue
+		var pos := 1
+		for i in dt.size():
+			if dt[i]["name"] == d["name"]:
+				pos = i + 1
+		var target := int(t["driver"][seat])
+		var amb := expected_pos(d) - target
+		var met := pos <= target
+		out.append({"kind": "driver", "text": "%s: top %d in the drivers' table (P%d)" % [d["name"], target, pos], "met": met, "amb": amb})
+		d["morale"] = clampf(morale_of(d) + (6.0 if met else -8.0 * (1.0 + 0.2 * float(int(d.get("streak", 0))))), 0.0, 100.0)
+		var rv := String(t["driver_rival"][seat])
+		if rv != "":
+			var rm := int(driver_pts.get(d["name"], 0)) > int(driver_pts.get(rv, 0))
+			out.append({"kind": "rival", "text": "%s: finish the year ahead of %s" % [d["name"], rv], "met": rm, "amb": 0})
+			d["morale"] = clampf(morale_of(d) + (3.0 if rm else -4.0), 0.0, 100.0)
+	var rank := player_rank()
+	var er := strength_rank(player_team)
+	out.append({"kind": "team", "text": "Constructors' table: P%d or better (P%d)" % [t["constructors"], rank], "met": rank <= int(t["constructors"]), "amb": er - int(t["constructors"])})
+	var pts := int(team_pts.get(team()["name"], 0))
+	out.append({"kind": "points", "text": "Score at least %d points (%d)" % [t["points"], pts], "met": pts >= int(t["points"]), "amb": 0})
+	var pods := int(season_stats["podiums"])
+	out.append({"kind": "podiums", "text": "At least %d podium finishes (%d)" % [t["podiums"], pods], "met": pods >= int(t["podiums"]), "amb": 0})
+	var pn := int(season_stats.get("pit_n", 0))
+	var avg := float(season_stats.get("pit_sum", 0.0)) / maxf(float(pn), 1.0)
+	out.append({"kind": "pit", "text": "Average pit stop under %.1f s (%s)" % [t["pit_avg"], ("%.2f s" % avg) if pn > 0 else "no stops"], "met": pn > 0 and avg <= float(t["pit_avg"]), "amb": 0})
+	for o in out:
+		var amb: int = o["amb"]
+		dboard += (1.0 + 1.5 * clampf(float(amb), 0.0, 2.0)) if o["met"] else -(2.0 + maxf(0.0, -float(amb)) * 0.0)
+	board = clampf(board + clampf(dboard, -10.0, 10.0), 0.0, 100.0)
+	for o in out:
+		goal_stats["met" if o["met"] else "missed"] = int(goal_stats["met" if o["met"] else "missed"]) + 1
+	news.append("Season targets: %d of %d met." % [out.filter(func(x: Dictionary) -> bool: return x["met"]).size(), out.size()])
+	return out
+
+
+func talk_used(seat: int) -> bool:
+	var d: Dictionary = team()["drivers"][seat]
+	return d.is_empty() or talks.has(d["name"])
+
+
+func talk_encourage(seat: int) -> Dictionary:
+	var d: Dictionary = team()["drivers"][seat]
+	if talk_used(seat):
+		return {"ok": false, "message": "You have already spoken to %s this weekend." % d.get("name", "the seat")}
+	var gain := (8.0 - float(d["ego"]) / 25.0) * clampf(1.15 - morale_of(d) / 100.0, 0.2, 1.0)      # praise counts for less the happier he already is
+	d["morale"] = clampf(morale_of(d) + gain, 0.0, 100.0)
+	d["motivation"] = clampf(motivation_of(d) + 2.0, 0.0, 100.0)
+	talks[d["name"]] = true
+	var line := "Thanks, that means a lot. I'll show it on track." if float(d["ego"]) < 60.0 else "Good to hear. I know what I can do."
+	return {"ok": true, "message": "%s: %s" % [d["name"], line], "morale": gain}
+
+
+func hard_talk_chance(seat: int) -> float:
+	var d: Dictionary = team()["drivers"][seat]
+	if d.is_empty():
+		return 0.0
+	return clampf(0.82 - float(d["ego"]) / 220.0 - maxf(0.0, 50.0 - morale_of(d)) / 110.0, 0.1, 0.9)
+
+
+func talk_hard(seat: int, roll := -1.0) -> Dictionary:
+	var d: Dictionary = team()["drivers"][seat]
+	if talk_used(seat):
+		return {"ok": false, "message": "You have already spoken to %s this weekend." % d.get("name", "the seat")}
+	var chance := hard_talk_chance(seat)
+	if roll < 0.0:
+		roll = randf()
+	talks[d["name"]] = true
+	if roll <= chance:
+		d["motivation"] = clampf(motivation_of(d) + 12.0, 0.0, 100.0)
+		d["morale"] = clampf(morale_of(d) - 3.0, 0.0, 100.0)
+		return {"ok": true, "landed": true, "chance": chance, "message": "%s: Understood. I'll give you everything this weekend." % d["name"]}
+	d["motivation"] = clampf(motivation_of(d) - 4.0, 0.0, 100.0)
+	d["morale"] = clampf(morale_of(d) - 9.0, 0.0, 100.0)
+	return {"ok": true, "landed": false, "chance": chance, "message": "%s: Easy to say from the pit wall. I'm doing all I can." % d["name"]}
+
+
+## What the driver says when asked: mood, the garage atmosphere, the weak spot of the car and a realistic goal.
+func driver_feedback(seat: int) -> Array[String]:
+	var d: Dictionary = team()["drivers"][seat]
+	var out: Array[String] = []
+	if d.is_empty():
+		return out
+	var m := morale_of(d)
+	var mood := "I'm %s about the team right now." % mood_label(m).to_lower()
+	if int(d.get("streak", 0)) >= 2:
+		mood += " The targets we keep missing are getting to me."
+	elif m >= 75.0:
+		mood += " The results are going our way."
+	out.append(mood)
+	out.append("Motivation: %s (%d). %s" % ["high" if motivation_of(d) >= 65.0 else ("average" if motivation_of(d) >= 40.0 else "low"), int(motivation_of(d)),
+		"I want to improve every week." if motivation_of(d) >= 65.0 else ("I'll do the job." if motivation_of(d) >= 40.0 else "Honestly, I'm going through the motions.")])
+	var chem := chemistry(team())
+	out.append("Working with %s is %s." % [team()["drivers"][1 - seat].get("name", "my teammate"), chem_label(chem).to_lower()])
+	var best_gap := 0.0
+	var weak := ""
+	for br in ["engine", "aero", "chassis"]:
+		var avg := 0.0
+		for t in teams:
+			avg += float(t["dev"][br])
+		avg /= float(teams.size())
+		var gap := avg - float(team()["dev"][br])
+		if gap > best_gap:
+			best_gap = gap
+			weak = br
+	if weak == "":
+		out.append("The car feels well balanced against the others.")
+	else:
+		out.append({"engine": "We're slow on the straights: the power unit needs work.", "aero": "We lose time in the corners: the aero package needs work.",
+			"chassis": "The car eats its tyres and lacks mechanical grip: the chassis needs work."}[weak])
+	var e := expected_pos(d)
+	out.append("Realistically I'm a P%d car this season. P%d would be a stretch." % [e, maxi(e - 1, 1)])
+	return out

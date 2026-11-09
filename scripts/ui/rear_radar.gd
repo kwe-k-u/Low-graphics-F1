@@ -1,13 +1,19 @@
 class_name RearRadar
 extends Control
 ## Pointer for cars approaching from behind (as in the F1 games): a marker whose horizontal position shows which side
-## of you the car is on, growing and turning red as it closes. Cars alongside get a bar on that edge of the screen.
+## of you the car is on. It stays green while the car is far enough to only keep an eye on, turns orange as it closes and
+## red when it is close enough to attack. The driver's initials sit under it; the gap in seconds is only printed from
+## cameras that are not chasing the car (TV), where you cannot judge the distance by eye.
 
 const W := 560.0
 const H := 54.0
 const RANGE := 90.0
+const ORANGE := Color(1.0, 0.58, 0.12)
+const FAR := 55.0       # m: beyond this the marker is green
+const NEAR := 22.0      # m: inside this it is red
 
 var race: RaceManager
+var rig: CameraRig
 
 var _t := 0.0
 
@@ -22,6 +28,14 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 
+static func colour_for(d: float) -> Color:
+	if d <= NEAR:
+		return UiStyle.RED
+	if d <= FAR:
+		return ORANGE
+	return UiStyle.GREEN
+
+
 func _draw() -> void:
 	if race == null or not race.is_racing() or race.player.finished:
 		return
@@ -30,6 +44,7 @@ func _draw() -> void:
 	f.y = 0.0
 	f = f.normalized()
 	var r := f.cross(Vector3.UP)
+	var show_gap := rig != null and rig.mode == CameraRig.Mode.TV
 	for o in race.entries:
 		if o == p or o.in_pit_sequence() or o.finished:
 			continue
@@ -48,12 +63,14 @@ func _draw() -> void:
 		if d <= 0.5:
 			continue
 		var close := clampf(1.0 - d / RANGE, 0.0, 1.0)
-		var col := UiStyle.YELLOW.lerp(UiStyle.RED, clampf(1.0 - d / 35.0, 0.0, 1.0))
+		var col := colour_for(d)
 		var cx := W * 0.5 + clampf(lat / 8.0, -1.0, 1.0) * (W * 0.42)
 		var size := 8.0 + 14.0 * close
-		var pulse := 1.0 if d > 25.0 else (0.65 + 0.35 * sin(_t * 18.0))
-		col.a = (0.45 + 0.55 * close) * pulse
+		var pulse := 1.0 if d > NEAR else (0.65 + 0.35 * sin(_t * 18.0))
+		col.a = (0.55 + 0.45 * close) * pulse
 		var cy := 8.0 + size
 		draw_colored_polygon(PackedVector2Array([Vector2(cx, cy - size), Vector2(cx - size, cy + size * 0.4), Vector2(cx + size, cy + size * 0.4)]), col)
-		var gap := d / maxf(p.car.forward_speed, 20.0)
-		UiStyle.text(self, "%s  %.1fs" % [String(o.name).left(3).to_upper(), gap], Vector2(cx, H - 2), 12, col, HORIZONTAL_ALIGNMENT_CENTER, 90)
+		var label := UiStyle.code_for(o.name)
+		if show_gap:
+			label += "  %.1fs" % (d / maxf(p.car.forward_speed, 20.0))
+		UiStyle.text(self, label, Vector2(cx, H - 2), 12, col, HORIZONTAL_ALIGNMENT_CENTER, 90)

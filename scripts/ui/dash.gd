@@ -3,10 +3,12 @@ extends Control
 ## Bottom-centre driver display: rev lights, gear, speed, pedals, lap times and warnings.
 
 const W := 560.0
-const H := 176.0
+const H := 206.0
 
 var race: RaceManager
 var track: Track
+var line: RacingLine
+var ghost: GhostLap
 
 var _blink := 0.0
 
@@ -66,6 +68,35 @@ func _draw() -> void:
 		var w := UiStyle.text_size(warn, 15).x + 28.0
 		UiStyle.panel(self, Rect2((W - w) * 0.5, 0, w, 22), Color(warn_col.r * 0.3, warn_col.g * 0.3, warn_col.b * 0.3, 0.92), 5, warn_col, 1)
 		UiStyle.text(self, warn, Vector2(W * 0.5, 17), 15, warn_col, HORIZONTAL_ALIGNMENT_CENTER, w)
+
+	# --- time penalties and the ghost lap (pills above the panel, left and right)
+	if p.penalty > 0.0:
+		var ptxt := "PENALTY +%ds" % int(round(p.penalty))
+		var pw := UiStyle.text_size(ptxt, 14).x + 22.0
+		UiStyle.panel(self, Rect2(W - pw - 10.0, 0, pw, 22), Color(0.4, 0.05, 0.05, 0.92), 5, UiStyle.RED, 1)
+		UiStyle.text(self, ptxt, Vector2(W - 10.0 - pw * 0.5, 17), 14, UiStyle.RED, HORIZONTAL_ALIGNMENT_CENTER)
+	if ghost != null and ghost.has_lap():
+		var d := ghost.delta()
+		var gtxt := "GHOST %+.2f" % d
+		var gcol := UiStyle.GREEN if d <= 0.0 else UiStyle.RED
+		var gw := UiStyle.text_size(gtxt, 14).x + 22.0
+		UiStyle.panel(self, Rect2(10.0, 0, gw, 22), Color(0.04, 0.12, 0.16, 0.92), 5, gcol, 1)
+		UiStyle.text(self, gtxt, Vector2(10.0 + gw * 0.5, 17), 14, gcol, HORIZONTAL_ALIGNMENT_CENTER)
+
+	# --- next corner strip (bottom of the panel)
+	var nc := track.next_corner(p.last_idx)
+	if not nc.is_empty():
+		var c: Dictionary = nc["corner"]
+		var rad: float = c["radius"]
+		var scol := LocalMap.severity_color(rad)
+		var side := "RIGHT" if int(c["dir"]) > 0 else "LEFT"
+		var head := "IN TURN %d  %s" % [c["number"], side] if bool(nc["inside"]) else "NEXT  TURN %d  %s" % [c["number"], side]
+		var adv := int(round(line.speeds[int(c["apex"])] * 3.6 / 5.0) * 5.0) if line != null else 0
+		draw_line(Vector2(14, H - 32), Vector2(W - 14, H - 32), Color(1, 1, 1, 0.08), 1.0)
+		UiStyle.text(self, head, Vector2(18, H - 11), 15, scol)
+		UiStyle.text(self, "%s  R%d m  ~%d km/h" % [LocalMap.severity_name(rad), int(rad), adv], Vector2(W * 0.5 + 40, H - 11), 12, UiStyle.DIM, HORIZONTAL_ALIGNMENT_CENTER)
+		if not bool(nc["inside"]):
+			UiStyle.text(self, "%d m" % int(round(float(nc["distance"]) / 10.0) * 10.0), Vector2(W - 18, H - 11), 16, UiStyle.TEXT, HORIZONTAL_ALIGNMENT_RIGHT)
 
 	# --- lap timing (left)
 	var cur := race.race_time - p.lap_start if p.lap_count >= 0 else race.race_time

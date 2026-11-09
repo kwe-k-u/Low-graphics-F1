@@ -17,6 +17,7 @@ var card := StrategyCard.new()
 var lights := StartLights.new()
 var debrief := DebriefPanel.new()
 var tp_panel := TpPanel.new()
+var tp_graph := TpGraph.new()
 var pit_alert := PitAlert.new()
 var rear := RearRadar.new()
 var results := ResultsPanel.new()
@@ -43,6 +44,8 @@ func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraR
 	local_map.line = line
 	dash.race = race
 	dash.track = track
+	dash.line = line
+	local_map.engineer = engineer
 	tyres.race = race
 	tyres.engineer = engineer
 	radio.engineer = engineer
@@ -55,9 +58,10 @@ func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraR
 	pit_alert.track = track
 	pit_alert.engineer = engineer
 	rear.race = race
+	rear.rig = rig
 	_place(pit_alert, 0.5, 0.0, -PitAlert.W * 0.5, 190, PitAlert.W, PitAlert.H)
 	_place(rear, 0.5, 1.0, -RearRadar.W * 0.5, -(Dash.H + 10 + RearRadar.H + 6), RearRadar.W, RearRadar.H)
-	_place(tower, 0.0, 0.0, 14, 14, TimingTower.W, 250)
+	_place(tower, 0.0, 0.0, 14, 14, TimingTower.W, 360)
 	_place(overview, 1.0, 0.0, -(OverviewMap.W + 14), 14, OverviewMap.W, OverviewMap.H)
 	_place(local_map, 1.0, 1.0, -(LocalMap.W + 14), -(LocalMap.HEAD_H + LocalMap.MAP_H + 14), LocalMap.W, LocalMap.HEAD_H + LocalMap.MAP_H)
 	_place(dash, 0.5, 1.0, -Dash.W * 0.5, -(Dash.H + 10), Dash.W, Dash.H)
@@ -72,6 +76,9 @@ func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraR
 	tp_panel.engineer = engineer
 	tp_panel.visible = false
 	_place(tp_panel, 1.0, 0.0, -(TpPanel.W + 14), 166, TpPanel.W, TpPanel.H)
+	tp_graph.race = race
+	_place(tp_graph, 0.0, 0.0, 330, 60, TpGraph.W, TpGraph.H)
+	tp_graph.mouse_filter = Control.MOUSE_FILTER_STOP
 	_place(debrief, 0.5, 0.5, -DebriefPanel.W * 0.5, -DebriefPanel.H * 0.5, DebriefPanel.W, DebriefPanel.H)
 
 	toast_label.add_theme_font_size_override("font_size", 18)
