@@ -18,6 +18,7 @@ var grip := 1.0      # grip slick tyres get on this surface
 var wetness := 0.0   # 0 dry .. 1 flooded
 var follow: Node3D
 var rain_scale := 1.0
+var daylight := 1.0      # 1 = midday, ~0.3 = night race (set by the circuit before the node enters the tree)
 var _quality := 1
 
 var _env := Environment.new()
@@ -91,13 +92,17 @@ func apply(type: int) -> void:
 	var p: Dictionary = PRESETS[type]
 	grip = p["grip"]
 	wetness = p["wet"]
-	_sky_mat.sky_top_color = p["top"]
-	_sky_mat.sky_horizon_color = p["hor"]
-	_sky_mat.ground_horizon_color = p["hor"]
-	_sky_mat.ground_bottom_color = p["hor"].darkened(0.4)
+	var night := Color(0.02, 0.03, 0.08)
+	var top: Color = p["top"].lerp(night, 1.0 - daylight)
+	var hor: Color = p["hor"].lerp(Color(0.05, 0.06, 0.12), 1.0 - daylight)
+	_sky_mat.sky_top_color = top
+	_sky_mat.sky_horizon_color = hor
+	_sky_mat.ground_horizon_color = hor
+	_sky_mat.ground_bottom_color = hor.darkened(0.4)
 	_env.fog_density = p["fog"]
-	_env.fog_light_color = p["hor"]
-	_sun.light_energy = p["sun"]
+	_env.fog_light_color = hor
+	_env.ambient_light_energy = lerpf(2.4, 1.0, daylight)
+	_sun.light_energy = float(p["sun"]) * lerpf(0.35, 1.0, daylight)
 	var count: int = p["rain"]
 	_rain.emitting = count > 0
 	if count > 0:

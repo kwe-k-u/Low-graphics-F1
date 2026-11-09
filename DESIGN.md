@@ -18,7 +18,8 @@ inside one career that climbs the ladder from the academy (F3) to the top.
 | 3b | Realistic handling, F1-style HUD, audio, race engineer, turn map | **done** |
 | 3c | Keyboard-friendly steering, car setup (brake bias etc.), pause menu | **done** |
 | 5a | Career mode v1: F3 -> F2 -> F1, seasons, points, money, reputation, contract offers + negotiation, save/load | **done** |
-| 4 | More circuits (track `Resource`s), qualifying / race weekend flow | |
+| 4a | Six circuits (data-driven), checker + preview tool, per-circuit race length, quick-race picker, career calendar | **done** |
+| 4b | Qualifying / race-weekend flow | |
 | 5 | Career: series ladder, points, contract offers and negotiation UI | |
 | 6 | Team Principal mode: pit wall UI, strategy, radio orders, car upgrades | |
 | 7 | Polish: real car/track art, audio, replays, menus, save games | |
@@ -88,9 +89,17 @@ or the weather changes, and the map's "advised km/h" comes from the same profile
   buy-out when leaving a running contract) -> next season. Saves to user://career.json.
 - All venues currently use the Academy Ring layout (names differ); more circuits are the next milestone. Team Principal mode is still to come.
 
+## Circuits (milestone 4a)
+`scripts/circuits.gd` lists the layouts as closed loops of control points; `Track` splines them (`track.circuit_idx`). Rules for a valid layout
+(enforced by `tools/circuit_check.gd`, which also renders `screenshots/circuits/sheet.png`): point 0 is the start line with a straight-ish approach
+(the pit lane is on the right of the start straight), no part of the track within ~32 m of another, nothing within ~14 m of the pit lane or garages,
+no corner tighter than R20. Race length scales with lap length (`Circuits.laps_for`, min 3 laps). Career season 1 starts at the Academy Ring
+and later seasons rotate the calendar. To add a circuit: append to `LIST`, run the checker, then test with
+`godot --headless --path . --fixed-fps 120 -- --selftest --circuit=<n>` and `... -- --bot --solo --circuit=<n>`.
+
 ## Dev tools
 `godot --path . -- <flags>`: `--selftest` (all-AI race then quit), `--solo`, `--storm`, `--storm-at=<s>`, `--shots=<dir>` (screenshot tour),
-`--quality=0..2`, `--bench`, `--mute`, `--ai-debug`, `--bot` (+`--bot-reaction=<s> --bot-gain=<rad> --bot-analog-steer --bot-analog-pedals --bot-debug=<from>,<to> --bot-limit=<s>`), `--career-test` (race one career round), `--menu-shots=<dir>`. Headless handling rig: `godot --headless --path . tools/handling_test.tscn`.
+`--quality=0..2`, `--bench`, `--mute`, `--ai-debug`, `--bot` (+`--bot-reaction=<s> --bot-gain=<rad> --bot-analog-steer --bot-analog-pedals --bot-debug=<from>,<to> --bot-limit=<s>`), `--career-test` (race one career round), `--circuit=<n>`, `--menu-shots=<dir>`. Headless handling rig: `godot --headless --path . tools/handling_test.tscn`.
 Add `--fixed-fps 120` to run headless races faster than real time. `tools/track_dump.gd` lists corners; `tools/audio_time.gd` times the sound bank.
 
 ## Architecture notes

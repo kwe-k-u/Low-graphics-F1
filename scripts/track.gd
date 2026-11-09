@@ -16,13 +16,8 @@ const PIT_LIMIT := 22.0        # m/s (~80 km/h)
 const PIT_LATERAL := 13.5      # fast lane
 const PIT_BOX_LATERAL := 17.5  # working bay
 
-# x,z control points of "Academy Ring" (start/finish at the first point, heading -Z).
-const LAYOUT: Array[Vector2] = [
-	Vector2(0, 0), Vector2(0, -120), Vector2(10, -220), Vector2(80, -290),
-	Vector2(170, -300), Vector2(240, -250), Vector2(250, -170), Vector2(200, -120),
-	Vector2(130, -100), Vector2(120, -40), Vector2(170, 10), Vector2(160, 80),
-	Vector2(90, 110), Vector2(30, 80),
-]
+var _centre := Vector3.ZERO
+var circuit_idx := 0          # which entry of Circuits.LIST to build (set before adding to the tree)
 
 var curve := Curve3D.new()
 var samples: PackedVector3Array
@@ -43,7 +38,7 @@ func _ready() -> void:
 
 func _build_curve() -> void:
 	var pts: Array[Vector3] = []
-	for p in LAYOUT:
+	for p in Circuits.points(circuit_idx):
 		pts.append(Vector3(p.x, 0, p.y))
 	var n := pts.size()
 	for i in n + 1:
@@ -275,13 +270,19 @@ func _build_meshes() -> void:
 
 
 func _build_ground() -> void:
+	var lo := Vector3(INF, 0, INF)
+	var hi := Vector3(-INF, 0, -INF)
+	for pt in samples:
+		lo = Vector3(minf(lo.x, pt.x), 0, minf(lo.z, pt.z))
+		hi = Vector3(maxf(hi.x, pt.x), 0, maxf(hi.z, pt.z))
+	_centre = (lo + hi) * 0.5
 	var body := StaticBody3D.new()
 	var cs := CollisionShape3D.new()
 	var box := BoxShape3D.new()
 	box.size = Vector3(3000, 1, 3000)
 	cs.shape = box
 	body.add_child(cs)
-	body.position = Vector3(100, -0.54, -100)   # top at -0.04: a 15 cm lip would trip sliding cars
+	body.position = Vector3(_centre.x, -0.54, _centre.z)   # top at -0.04: a 15 cm lip would trip sliding cars
 	add_child(body)
 
 	var mi := MeshInstance3D.new()
@@ -289,10 +290,10 @@ func _build_ground() -> void:
 	plane.size = Vector2(3000, 3000)
 	mi.mesh = plane
 	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.12, 0.35, 0.12)
+	m.albedo_color = Circuits.get_circuit(circuit_idx).get("ground", Color(0.12, 0.35, 0.12))
 	m.roughness = 1.0
 	mi.material_override = m
-	mi.position = Vector3(100, -0.04, -100)
+	mi.position = Vector3(_centre.x, -0.04, _centre.z)
 	add_child(mi)
 
 

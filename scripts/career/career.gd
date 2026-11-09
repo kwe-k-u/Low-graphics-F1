@@ -97,8 +97,13 @@ func player_entry() -> Dictionary:
 
 # ------------------------------------------------------------------ race weekend
 
+## Circuit for the next round. Season 1 starts at the Academy Ring; later seasons rotate the calendar.
+func circuit_for_round() -> int:
+	return (round_idx + (season - 1) * 2) % Circuits.count()
+
+
 func venue() -> String:
-	return SeriesData.VENUES[round_idx % SeriesData.VENUES.size()]
+	return Circuits.get_circuit(circuit_for_round())["name"]
 
 
 func _rng_for_round() -> RandomNumberGenerator:
@@ -137,7 +142,9 @@ func grid_specs() -> Array[Dictionary]:
 
 func race_config() -> Dictionary:
 	var s := series()
-	return {"mode": "career", "grid": grid_specs(), "laps": s["laps"], "weather": weather_for_round(), "venue": venue(),
+	var circ := circuit_for_round()
+	return {"mode": "career", "grid": grid_specs(), "laps": Circuits.laps_for(circ, int(s["laps"])), "weather": weather_for_round(),
+		"circuit": circ, "venue": venue(),
 		"series": s["name"], "round": round_idx + 1, "rounds": s["rounds"]}
 
 

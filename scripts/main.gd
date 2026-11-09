@@ -60,13 +60,31 @@ func _ready() -> void:
 		elif a.begins_with("--quality="):
 			quality = clampi(a.get_slice("=", 1).to_int(), 0, 2)
 	_setup_input()
+	if "--shots-quick" in args:   # two shots only: chase + TV (used to preview circuits)
+		var prefix := ""
+		for a in args:
+			if a.begins_with("--shots-prefix="):
+				prefix = a.get_slice("=", 1)
+		_shots = [{"name": prefix + "chase", "rt": 9.0, "cam": 0}, {"name": prefix + "tv", "rt": 15.0, "cam": 4}]
 	var cfg: Dictionary = Game.pending
 	career_mode = cfg.get("mode", "") == "career"
 
 	track = Track.new()
+	track.circuit_idx = int(cfg.get("circuit", 0))
+	for a in args:
+		if a.begins_with("--circuit="):
+			track.circuit_idx = a.get_slice("=", 1).to_int()
+			cfg["laps"] = Circuits.laps_for(track.circuit_idx, 5)
 	add_child(track)
 
+	var scenery := TrackScenery.new()
+	scenery.track = track
+	scenery.styles = Circuits.get_circuit(track.circuit_idx).get("props", [])
+	add_child(scenery)
+	scenery.build()
+
 	weather = WeatherSystem.new()
+	weather.daylight = float(Circuits.get_circuit(track.circuit_idx).get("daylight", 1.0))
 	weather.changed.connect(func(_g: float, wet: float) -> void: track.set_wetness(wet))
 	add_child(weather)
 	if int(cfg.get("weather", -1)) >= 0:
@@ -115,7 +133,7 @@ func _ready() -> void:
 		audio.setup(race, rig, weather, engineer, track)
 		if "--mute" in args:
 			audio.toggle_mute()
-	hud.overview.title = String(cfg.get("venue", "Academy Ring")).to_upper()
+	hud.overview.title = String(Circuits.get_circuit(track.circuit_idx)["name"]).to_upper()
 	hud.results.career = career_mode
 	pause = PauseMenu.new()
 	add_child(pause)

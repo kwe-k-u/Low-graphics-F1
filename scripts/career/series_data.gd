@@ -1,7 +1,7 @@
 class_name SeriesData
 extends RefCounted
 ## Static content for career mode: the three-step ladder, team and driver names, the calendar.
-## All names are fictional. Every venue currently uses the Academy Ring layout (more circuits are planned).
+## All names are fictional. Circuits live in circuits.gd.
 
 const POINTS: Array[int] = [25, 18, 15, 12, 10, 8, 6, 4]
 
@@ -33,10 +33,6 @@ const DRIVER_NAMES: Array[String] = [
 	"Ana Costa", "Jonas Weber", "Priya Nair", "Tomas Bauer", "Sofia Petrov", "Ivan Kovac", "Hana Sato", "Leo Fischer",
 	"Zara Ahmed", "Felix Brandt", "Nina Volkova", "Carlos Mendes", "Aiko Mori", "Ben Carter", "Yara Haddad", "Ravi Kapoor",
 	"Mateo Silva", "Ingrid Larsen", "Kofi Mensah", "Elena Rossi", "Hugo Laurent", "Dara Quinn", "Sven Lund", "Maya Cohen",
-]
-
-const VENUES: Array[String] = [
-	"Academy Ring", "Harbour Grand Prix", "Mountain Pass", "Desert Speedway", "Forest Park", "Night City Circuit",
 ]
 
 # Weather odds per round (CLEAR, OVERCAST, RAIN, STORM): later rounds get wetter.

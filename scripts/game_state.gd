@@ -17,8 +17,9 @@ func _ready() -> void:
 	setup.load_saved()
 
 
-func start_quick_race(weather := -1, laps := 5) -> void:
-	pending = {"mode": "quick", "laps": laps, "weather": weather, "venue": "Academy Ring"}
+func start_quick_race(weather := -1, laps := 5, circuit := 0) -> void:
+	pending = {"mode": "quick", "laps": Circuits.laps_for(circuit, laps), "weather": weather, "circuit": circuit,
+		"venue": Circuits.get_circuit(circuit)["name"]}
 	_go(RACE_SCENE)
 
 

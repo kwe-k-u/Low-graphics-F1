@@ -41,7 +41,7 @@ func _ready() -> void:
 		Game.start_career_race.call_deferred()
 		return
 	for a in args:
-		if a in ["--selftest", "--bot", "--solo", "--storm", "--bench", "--ai-debug"] or a.begins_with("--shots=") or a.begins_with("--storm-at="):
+		if a in ["--selftest", "--bot", "--solo", "--storm", "--bench", "--ai-debug"] or a.begins_with("--shots=") or a.begins_with("--circuit=") or a.begins_with("--storm-at="):
 			Game.start_quick_race.call_deferred(-1, 5)
 			return
 	if Game.in_career_flow and Game.career != null:
@@ -197,11 +197,28 @@ func _show_main() -> void:
 
 
 func _show_quick() -> void:
-	var v := _screen("QUICK RACE", "One race at the Academy Ring with your own set-up.")
+	var v := _screen("QUICK RACE", "Pick a circuit and race with your own set-up.")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 28)
+	v.add_child(row)
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 12)
 	col.custom_minimum_size = Vector2(460, 0)
-	v.add_child(col)
+	row.add_child(col)
+	var preview := CircuitPreview.new()
+	preview.custom_minimum_size = Vector2(380, 400)
+	row.add_child(preview)
+	preview.circuit_idx = 0
+	_label(col, "Circuit", 15, UiStyle.DIM)
+	var circuit := OptionButton.new()
+	for i in Circuits.count():
+		circuit.add_item(Circuits.get_circuit(i)["name"])
+	circuit.custom_minimum_size = Vector2(0, 42)
+	col.add_child(circuit)
+	var blurb := _label(col, String(Circuits.get_circuit(0)["blurb"]), 14, UiStyle.DIM)
+	circuit.item_selected.connect(func(i: int) -> void:
+		blurb.text = String(Circuits.get_circuit(i)["blurb"])
+		preview.circuit_idx = i)
 	_label(col, "Weather", 15, UiStyle.DIM)
 	var weather := OptionButton.new()
 	for n in ["Random", "Clear", "Overcast", "Rain", "Storm"]:
@@ -219,7 +236,7 @@ func _show_quick() -> void:
 		var w := weather.selected - 1                       # -1 random -> pick below
 		if w < 0:
 			w = [0, 0, 1, 2, 3][randi() % 5]
-		Game.start_quick_race(w, [3, 5, 8][laps.selected]))
+		Game.start_quick_race(w, [3, 5, 8][laps.selected], circuit.selected))
 	_btn(col, "Car setup", func() -> void: _setup_menu.show_menu(Game.setup))
 	_btn(col, "Back", _show_main)
 	_focus(go)
@@ -305,7 +322,7 @@ func _show_hub() -> void:
 	cols.add_child(mid)
 	var r := _card(mid, "NEXT RACE  -  ROUND %d / %d" % [c.round_idx + 1, s["rounds"]], 420)
 	_label(r, c.venue(), 28)
-	_label(r, "%s  |  %d laps" % [s["name"], s["laps"]], 15, UiStyle.DIM)
+	_label(r, "%s  |  %d laps" % [s["name"], Circuits.laps_for(c.circuit_for_round(), int(s["laps"]))], 15, UiStyle.DIM)
 	_row(r, "Forecast", WEATHER_NAMES[c.weather_for_round()])
 	_row(r, "Expected", "P%d on pace" % c.expected_position())
 	_row(r, "Championship", "P%d, %d pts" % [c.player_standing(), c.points.get(c.driver_name, 0)])
