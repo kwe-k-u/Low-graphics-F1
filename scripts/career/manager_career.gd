@@ -326,6 +326,10 @@ func weather_for_round() -> int:
 	return 0
 
 
+func _lead_seat() -> int:
+	return 0 if not team()["drivers"][0].is_empty() else 1
+
+
 func seats_filled() -> bool:
 	for d in team()["drivers"]:
 		if d.is_empty():
@@ -349,7 +353,7 @@ func grid_specs() -> Array[Dictionary]:
 			if d.is_empty():
 				continue
 			var skill := float(d["skill"])
-			specs.append({"name": d["name"], "color": Color(String(t["color"])), "is_player": mine and seat == 0, "team": t["name"],
+			specs.append({"name": d["name"], "color": Color(String(t["color"])), "is_player": mine and seat == _lead_seat(), "team": t["name"],
 				"tp": mine, "ai_controlled": mine, "ai_skill": (0.86 + 0.12 * skill) * (0.985 + 0.03 * motivation_of(d) / 100.0) if mine else 0.86 + 0.12 * skill,
 				"motivation": motivation_of(d), "morale": morale_of(d), "chem": chemistry(t),
 				"reliability": reliability(t), "ego": float(d["ego"]), "teamwork": float(d["team"]), "pit_mult": ResearchTree.pit_mult(t["research"]), "wear_mult": ResearchTree.wear_mult(t["research"]),
@@ -782,6 +786,29 @@ func sign_driver(pool_idx: int, seat: int, wage := -1, years := -1) -> String:
 		old["years"] = 1
 		pool.append(old)
 	news.append("Signed %s for %s per year." % [d["name"], "$" + fmt(agreed)])
+	return ""
+
+
+## Dismiss the driver in `seat`: you pay the buy-out of what is left on the contract and the seat stays vacant until you sign someone.
+func fire_driver(seat: int) -> String:
+	if seat < 0 or seat > 1:
+		return "Invalid seat."
+	var d: Dictionary = team()["drivers"][seat]
+	if d.is_empty():
+		return "That seat is already empty."
+	var cost := buyout_cost(d)
+	if money < cost:
+		return "You can't afford the $%s buy-out." % fmt(cost)
+	money -= cost
+	d["years"] = 1
+	d["morale"] = 40.0
+	pool.append(d)
+	team()["drivers"][seat] = {}
+	var other: Dictionary = team()["drivers"][1 - seat]
+	if not other.is_empty():
+		other["morale"] = morale_of(other) - 4.0              # the garage notices
+	reputation = maxf(reputation - 0.5, 0.0)
+	news.append("%s has been dismissed (buy-out $%s). The seat is open." % [d["name"], fmt(cost)])
 	return ""
 
 

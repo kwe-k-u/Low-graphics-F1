@@ -118,6 +118,12 @@ func _screen(title: String, subtitle := "") -> VBoxContainer:
 	head.add_child(_Slash.new())
 	var t := _label(head, title.to_upper(), 40, UiStyle.TEXT)
 	t.add_theme_font_override("font", UiTheme.title_font())
+	if _in_mgr and Game.manager != null:
+		var sp := Control.new()
+		sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		head.add_child(sp)
+		var bud := Game.manager.money
+		_label(head, "BUDGET  $%s" % ManagerCareer.fmt(bud), 24, UiStyle.GREEN if bud > 0 else UiStyle.RED)
 	var rule := _Rule.new()
 	v.add_child(rule)
 	if subtitle != "":
@@ -207,6 +213,7 @@ func _focus(b: Control) -> void:
 # ---------------------------------------------------------------- main menu / quick race
 
 func _show_main() -> void:
+	_in_mgr = false
 	Game.in_career_flow = false
 	Game.in_manager_flow = false
 	var v := _screen("APEX ACADEMY", "Rise from the academy to the top step of the podium.")
@@ -409,6 +416,7 @@ func _route_career() -> void:
 
 
 func _show_hub() -> void:
+	_in_mgr = false
 	var c := Game.career
 	var s := c.series()
 	var v := _screen("%s  -  SEASON %d" % [String(s["name"]).to_upper(), c.season],
@@ -937,8 +945,12 @@ func _demo_shots(dir: String) -> void:
 	mg.money = 3000000
 	_show_mgr_garage()
 	await _snap(dir, "g3_garage")
+	_in_mgr = true
 	_show_mgr_drivers()
 	await _snap(dir, "g4_drivers")
+	mg.fire_driver(1)
+	_show_mgr_drivers()
+	await _snap(dir, "g4a_fired")
 	_show_mgr_negotiation(2, 0)
 	await _snap(dir, "g4b_negotiation")
 	mg.run_qualifying([2, 1])
@@ -1006,6 +1018,7 @@ func _demo_shots(dir: String) -> void:
 # ---------------------------------------------------------------- manager career (team principal)
 
 var _mgr_msg: Label = null
+var _in_mgr := false                  # true while a Team Principal screen is up: budget shows in the header
 
 
 func _route_manager() -> void:
@@ -1082,6 +1095,7 @@ func _show_mgr_new() -> void:
 
 
 func _show_mgr_hub() -> void:
+	_in_mgr = true
 	var m := Game.manager
 	var t := m.team()
 	var v := _screen("%s  -  %s" % [String(t["name"]).to_upper(), String(m.series()["name"]).to_upper()],
@@ -1234,7 +1248,7 @@ func _show_mgr_drivers() -> void:
 	var m := Game.manager
 	var t := m.team()
 	var v := _screen("DRIVERS  -  %s" % t["name"], "Two seats. Young drivers grow towards their potential (faster with a good coach); veterans fade. Contracts run out.")
-	_label(v, "Budget: $%s" % ManagerCareer.fmt(m.money), 20, UiStyle.YELLOW)
+	_label(v, "Free agents want a signing fee of half a year's wage. Firing pays off the rest of the contract (half the wage for each year left).", 14, UiStyle.DIM)
 	_mgr_msg = _label(v, "", 16, UiStyle.GREEN)
 	_label(v, "YOUR DRIVERS", 13, UiStyle.ACCENT)
 	for seat in 2:
@@ -1243,14 +1257,22 @@ func _show_mgr_drivers() -> void:
 		h.add_theme_constant_override("separation", 12)
 		v.add_child(h)
 		if d.is_empty():
-			_label(h, "Seat %d: empty" % (seat + 1), 16, UiStyle.RED)
+			_label(h, "Seat %d: VACANT - sign a free agent below" % (seat + 1), 16, UiStyle.RED)
 		else:
 			_driver_line(h, d)
 			_label(h, "%dy left" % int(d["years"]), 15, UiStyle.DIM)
 			var tseat := seat
-			_btn(h, "Talk  (%s)" % ManagerCareer.mood_label(ManagerCareer.morale_of(d)), func() -> void: _show_mgr_talk(tseat, _show_mgr_drivers))
+			_btn(h, "Talk (%s)" % ManagerCareer.mood_label(ManagerCareer.morale_of(d)), func() -> void: _show_mgr_talk(tseat, _show_mgr_drivers))
+			var fs := seat
+			_btn(h, "Fire  -$%s" % ManagerCareer.fmt(m.buyout_cost(d)), func() -> void:
+				var fe := m.fire_driver(fs)
+				if fe == "":
+					m.save()
+					_show_mgr_drivers()
+				else:
+					_mgr_flash(fe))
 			var s := seat
-			_btn(h, "Extend 2y  ($%s)" % ManagerCareer.fmt(int(d["wage"]) / 4), func() -> void:
+			_btn(h, "Extend 2y $%s" % ManagerCareer.fmt(int(d["wage"]) / 4), func() -> void:
 				var e := m.extend_driver(s)
 				if e == "":
 					m.save()
@@ -1268,7 +1290,7 @@ func _show_mgr_drivers() -> void:
 			var idx := i
 			var s := seat
 			var pc := m.chemistry_if(d, seat)
-			var sb := _btn(h, "Negotiate: seat %d  chem %d" % [seat + 1, int(pc)], func() -> void: _show_mgr_negotiation(idx, s))
+			var sb := _btn(h, "Seat %d  chem %d" % [seat + 1, int(pc)], func() -> void: _show_mgr_negotiation(idx, s))
 			sb.custom_minimum_size.y = 32.0
 	var back := _btn(v, "Back", _show_mgr_hub, 200)
 	_focus(back)
@@ -1509,6 +1531,9 @@ func _show_mgr_negotiation(pool_idx: int, seat: int) -> void:
 			return
 		var propose := _btn(buttons, "Make offer", func() -> void:
 			var r := m.negotiate_driver(pool_idx, int(slider.value), years.selected + 1)
+			if r["status"] == "accepted":
+				sign_it.call(int(r["wage"]), int(r["years"]))
+				return
 			msg.text = String(r["message"])
 			msg.add_theme_color_override("font_color", {"accepted": UiStyle.GREEN, "counter": UiStyle.YELLOW}.get(r["status"], UiStyle.RED))
 			show_buttons.call(r))
