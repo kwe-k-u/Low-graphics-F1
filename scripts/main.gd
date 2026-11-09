@@ -374,6 +374,22 @@ func _par_lap() -> float:
 	return t
 
 
+func _lap_times(e: RaceEntry) -> Array:
+	var out: Array = []
+	for row in e.lap_log:
+		if float(row["lt"]) > 0.0:
+			out.append(float(row["lt"]))
+	return out
+
+
+func _field_best(me: RaceEntry) -> float:
+	var b := -1.0
+	for e in race.entries:
+		if e != me and not e.hidden and e.best_lap > 0.0 and (b < 0.0 or e.best_lap < b):
+			b = e.best_lap
+	return b
+
+
 func _on_row_clicked(e: RaceEntry) -> void:
 	if hud.tp_graph.visible and hud.tp_graph.subject == e:
 		hud.tp_graph.visible = false
@@ -626,7 +642,7 @@ func _physics_process(_delta: float) -> void:
 		var pl := race.player
 		Game.record_career_race(order, {"best_lap": pl.best_lap, "penalty_s": pl.penalty, "licence_lost": pl.licence_points_lost,
 			"tp_orders": engineer.tp_orders, "tp_followed": engineer.tp_followed, "tp_refused": engineer.tp_refused,
-			"plan_total": engineer.plan_total, "plan_met": engineer.plan_met, "laps": race.laps,
+			"plan_total": engineer.plan_total, "plan_met": engineer.plan_met, "lap_times": _lap_times(pl), "field_best": _field_best(pl), "laps": race.laps,
 			"circuit": int(Game.pending.get("circuit", 0)), "stops": pl.pit_stops})
 		hud.results.summary = Game.last_result
 		if selftest:

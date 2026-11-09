@@ -11,7 +11,7 @@ const CAR_W := 0.16            # weight of the car in expected performance (the 
 const SKILL_W := 0.42
 const DEV_STEP := 0.012            # each development level is +1.2% on that car system
 const KINDS := {"engine": "Engine (power)", "aero": "Aerodynamics (downforce)", "chassis": "Chassis and tyres (grip)"}
-const DRIVER_ROLES: Array[String] = ["engineer", "coach"]
+const DRIVER_ROLES: Array[String] = ["engineer", "coach", "scout"]
 
 var manager_name := "Principal"
 var season := 1
@@ -91,6 +91,7 @@ static func new_game(name: String, series_i: int, team_i: int, seed_value := -1)
 	m.staff["principal"] = {"role": "principal", "name": name, "exp": 32, "judg": 36, "salary": 0}
 	m._build_league([])
 	m._new_season_setup()
+	m._fill_prospects(8)
 	m.news.append("The board has appointed you team principal of %s." % m.team()["name"])
 	return m
 
@@ -399,7 +400,7 @@ func running_cost_per_race() -> int:
 		if staff.has(role):
 			wages += int(staff[role]["salary"])
 	var overhead := float(econ(series_idx)["sponsor"]) * 0.7 * rounds_total()
-	return int((wages + overhead) / float(rounds_total()))
+	return int((wages + overhead) / float(rounds_total())) + academy.size() * academy_stipend()
 
 
 func sponsor_income() -> int:
@@ -473,6 +474,7 @@ func record_race(order: Array[Dictionary], extra := {}) -> Dictionary:
 	quali_grid = []
 	quali_result = []
 	_advance_research()
+	_advance_scouting()
 	round_idx += 1
 	if round_idx >= rounds_total():
 		_end_season()
@@ -831,6 +833,7 @@ func _end_season() -> void:
 		t["together"] = int(t.get("together", 0)) + 1 if t.get("pair", "") == key else 0
 		t["pair"] = key
 	_age_drivers()
+	_season_academy()
 	_develop_rivals()
 	phase = "season_end"
 	sacked = board <= SACK_AT
@@ -980,7 +983,7 @@ func to_dict() -> Dictionary:
 		"teams": teams, "pool": pool, "staff": staff, "driver_pts": driver_pts, "team_pts": team_pts, "race_log": race_log,
 		"history": history, "news": news, "phase": phase, "offers": offers, "sacked": sacked, "seed_v": seed_v,
 		"quali_grid": quali_grid, "quali_result": quali_result, "sponsors": sponsors, "sponsor_offers": sponsor_offers, "season_stats": season_stats,
-		"season_targets": season_targets, "weekend": weekend, "talks": talks, "last_goals": last_goals, "last_season_goals": last_season_goals}
+		"prospects": prospects, "watchlist": watchlist, "academy": academy, "season_targets": season_targets, "weekend": weekend, "talks": talks, "last_goals": last_goals, "last_season_goals": last_season_goals}
 
 
 static func from_dict(d: Dictionary) -> ManagerCareer:
@@ -1012,6 +1015,11 @@ static func from_dict(d: Dictionary) -> ManagerCareer:
 	m.sponsor_offers = d.get("sponsor_offers", [])
 	m.season_stats = d.get("season_stats", {"podiums": 0, "wins": 0})
 	m.season_targets = d.get("season_targets", {})
+	m.prospects.assign(d.get("prospects", []))
+	m.watchlist = d.get("watchlist", [])
+	m.academy.assign(d.get("academy", []))
+	if m.prospects.is_empty():
+		m._fill_prospects(8)
 	m.weekend = d.get("weekend", {})
 	m.talks = d.get("talks", {})
 	m.last_goals = d.get("last_goals", [])
@@ -1354,3 +1362,160 @@ func driver_feedback(seat: int) -> Array[String]:
 	var e := expected_pos(d)
 	out.append("Realistically I'm a P%d car this season. P%d would be a stretch." % [e, maxi(e - 1, 1)])
 	return out
+
+
+# ---------------------------------------------------------------- academy and scouting
+
+var prospects: Array = []          # young drivers out there; their potential is only an estimate until scouted
+var watchlist: Array = []          # names you have expressed interest in
+var academy: Array = []            # drivers signed into your academy
+
+
+func academy_slots() -> int:
+	return 2 + (1 if reputation >= 50.0 else 0) + (1 if ResearchTree.is_done(team()["research"], "sim") else 0)
+
+
+func scout_quality() -> float:
+	return Staff.quality(staff["scout"]) if staff.has("scout") else 0.12
+
+
+func academy_stipend() -> int:
+	return int(float(econ(series_idx)["sponsor"]) * 0.025 / 100.0) * 100
+
+
+func _all_names() -> Array:
+	var out: Array = []
+	for t in teams:
+		for d in t["drivers"]:
+			if not d.is_empty():
+				out.append(d["name"])
+	for d in pool:
+		out.append(d["name"])
+	for d in academy:
+		out.append(d["name"])
+	for d in prospects:
+		out.append(d["name"])
+	return out
+
+
+func _fill_prospects(count: int) -> void:
+	var r := _rng(61 + prospects.size() + season)
+	while prospects.size() < count:
+		prospects.append(Academy.gen_prospect(r, _all_names()))
+
+
+func toggle_watch(name: String) -> void:
+	if watchlist.has(name):
+		watchlist.erase(name)
+	else:
+		watchlist.append(name)
+		for p in prospects:
+			if p["name"] == name:
+				p["interest"] = minf(float(p["interest"]) + 6.0, 100.0)       # being noticed means something to a teenager
+
+
+func _prospect(name: String) -> Dictionary:
+	for p in prospects:
+		if p["name"] == name:
+			return p
+	return {}
+
+
+## Chance a prospect picks your academy over the others: how much he likes you, your name, the board's trust, and the rivals after him.
+func academy_signing_chance(p: Dictionary) -> float:
+	return clampf(0.22 + float(p["interest"]) / 190.0 + reputation / 260.0 + (board - 50.0) / 600.0 - 0.10 * float(p["rivals"]) + (0.05 if watchlist.has(p["name"]) else 0.0), 0.08, 0.95)
+
+
+func academy_fee(p: Dictionary) -> int:
+	return int(float(econ(series_idx)["upgrade"]) * 0.04 * (0.5 + float(p["pot"])) / 1000.0) * 1000
+
+
+func sign_prospect(name: String, roll := -1.0) -> Dictionary:
+	var p := _prospect(name)
+	if p.is_empty():
+		return {"status": "error", "message": "He is no longer available."}
+	if academy.size() >= academy_slots():
+		return {"status": "error", "message": "Your academy is full (%d places)." % academy_slots()}
+	var fee := academy_fee(p)
+	if money < fee:
+		return {"status": "error", "message": "You can't afford the $%s signing fee." % fmt(fee)}
+	var chance := academy_signing_chance(p)
+	if roll < 0.0:
+		roll = randf()
+	if roll > chance:
+		p["rivals"] = int(p["rivals"]) + 1
+		p["interest"] = maxf(float(p["interest"]) - 6.0, 0.0)
+		return {"status": "declined", "chance": chance, "message": "%s turned you down: another academy made a better case." % name}
+	money -= fee
+	prospects.erase(p)
+	watchlist.erase(name)
+	p["wage"] = 0
+	p["years"] = 3
+	p["scout"] = 100.0
+	academy.append(p)
+	news.append("%s joins your academy (potential %d)." % [name, int(float(p["pot"]) * 100.0)])
+	return {"status": "signed", "chance": chance, "message": "%s signs! Welcome to the academy." % name}
+
+
+func release_academy(i: int) -> void:
+	if i >= 0 and i < academy.size():
+		news.append("%s leaves the academy." % academy[i]["name"])
+		academy.remove_at(i)
+
+
+## An academy graduate takes a race seat on a cheap first contract; the driver already there becomes a free agent.
+func promote_academy(i: int, seat: int) -> String:
+	if i < 0 or i >= academy.size() or seat < 0 or seat > 1:
+		return "Invalid choice."
+	var d: Dictionary = academy[i]
+	var old: Dictionary = team()["drivers"][seat]
+	d["wage"] = int(float(driver_wage(float(d["skill"]), series_idx)) * 0.5)
+	d["years"] = 2
+	team()["drivers"][seat] = d
+	driver_pts[d["name"]] = int(driver_pts.get(d["name"], 0))
+	academy.remove_at(i)
+	if not old.is_empty():
+		old["years"] = 1
+		pool.append(old)
+	news.append("%s graduates from the academy into the race seat." % d["name"])
+	return ""
+
+
+## Each race: scouts learn more about the prospects (twice as fast for your watch list) and may find new ones.
+func _advance_scouting() -> void:
+	var q := scout_quality()
+	var r := _rng(71 + round_idx * 13 + season * 7)
+	for p in prospects:
+		var watched := watchlist.has(p["name"])
+		p["scout"] = minf(float(p["scout"]) + (5.0 + 20.0 * q) * (2.2 if watched else 1.0), 100.0)
+		if watched:
+			p["interest"] = minf(float(p["interest"]) + 3.0 + 4.0 * q, 100.0)
+	if prospects.size() < 14 and r.randf() < 0.10 + 0.5 * q:
+		_fill_prospects(prospects.size() + 1)
+		news.append("Your scouts found a new talent: %s." % prospects[prospects.size() - 1]["name"])
+	for d in academy:
+		d["skill"] = minf(float(d["skill"]) + (float(d["pot"]) - float(d["skill"])) * 0.025, float(d["pot"]))
+
+
+func _season_academy() -> void:
+	var r := _rng(81)
+	var coach_q := Staff.quality(staff["coach"]) if staff.has("coach") else 0.0
+	for d in academy:
+		d["age"] = int(d["age"]) + 1
+		d["skill"] = minf(float(d["skill"]) + (float(d["pot"]) - float(d["skill"])) * (0.30 + 0.30 * coach_q) + r.randf_range(0.0, 0.02), float(d["pot"]))
+	for i in range(prospects.size() - 1, -1, -1):
+		var p: Dictionary = prospects[i]
+		p["age"] = int(p["age"]) + 1
+		p["skill"] = minf(float(p["skill"]) + (float(p["pot"]) - float(p["skill"])) * 0.28 + r.randf_range(0.0, 0.03), float(p["pot"]))
+		if int(p["rivals"]) > 0 and r.randf() < 0.18 * float(p["rivals"]):
+			news.append("%s%s signed with a rival academy." % [p["name"], " (on your watch list)" if watchlist.has(p["name"]) else ""])
+			watchlist.erase(p["name"])
+			prospects.remove_at(i)
+		elif int(p["age"]) >= 20:
+			p["wage"] = driver_wage(float(p["skill"]), series_idx)
+			p["years"] = 2
+			pool.append(p)
+			watchlist.erase(p["name"])
+			prospects.remove_at(i)
+			news.append("%s has outgrown the junior ranks and is now a free agent." % p["name"])
+	_fill_prospects(8)

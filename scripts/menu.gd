@@ -427,6 +427,7 @@ func _show_hub() -> void:
 	d.add_child(UiTheme.make_bar(c.reputation / 100.0, UiStyle.PURPLE, 280))
 	_row(d, "Money", "$%s" % Career.fmt_money(c.money), UiStyle.YELLOW)
 	_row(d, "Team credits", Career.fmt_money(c.credits), UiStyle.GREEN)
+	_row(d, "Academy", String(c.academy["name"]) if c.academy_member() else "none", UiStyle.GREEN if c.academy_member() else UiStyle.DIM)
 	_row(d, "Principal rapport", "%s  (%d)" % [Career.rapport_label(c.rapport), int(c.rapport)], UiStyle.GREEN if c.rapport >= 55.0 else (UiStyle.YELLOW if c.rapport >= 35.0 else UiStyle.RED))
 	_row(d, "Licence", "%d / 12 points" % c.licence, UiStyle.TEXT if c.licence > 4 else UiStyle.RED)
 	var tm := c.teammate()
@@ -455,6 +456,8 @@ func _show_hub() -> void:
 	elif c.week_step == 2:
 		plan = "Race week: qualify for your grid slot, agree the strategy with the team, then race."
 	_label(r, plan, 14, UiStyle.YELLOW)
+	if not c.scout_now.is_empty() and c.week_step == 2:
+		_label(r, "SCOUT: %s from the %s is watching this race." % [c.scout_now["scout"], Academy.get_academy(int(c.scout_now["idx"]))["name"]], 14, UiStyle.GREEN)
 	var first_btn: Button = null
 	if c.week_step == 0:
 		first_btn = _btn(mid, "Garage: upgrade the car  (%s credits)" % Career.fmt_money(c.credits), _show_garage)
@@ -487,6 +490,7 @@ func _show_hub() -> void:
 		var go := _btn(mid, "RACE", func() -> void: Game.start_career_race(), 0.0)
 		go.custom_minimum_size = Vector2(0, 56)
 		first_btn = go
+	_btn(mid, "Academy and scouts  (%d offer%s, %d conditional)" % [c.academy_offers.size(), "" if c.academy_offers.size() == 1 else "s", c.conditional.size()], _show_academy)
 	_btn(mid, "Car setup  (brakes, wings, gearing...)", func() -> void: _setup_menu.show_menu(Game.setup))
 	var sub := HBoxContainer.new()
 	sub.add_theme_constant_override("separation", 8)
@@ -947,6 +951,20 @@ func _demo_shots(dir: String) -> void:
 	await _snap(dir, "g0_settings")
 	_show_howto()
 	await _snap(dir, "g0_howto")
+	mg.toggle_watch(mg.prospects[0]["name"])
+	mg.toggle_watch(mg.prospects[2]["name"])
+	for k in 3:
+		mg._advance_scouting()
+	_show_mgr_academy()
+	await _snap(dir, "g4h_academy")
+	var cac := Career.new_game("Alex Mercer", Career.starting_offers()[3])
+	cac.academy_offers.append({"idx": 2, "years": 2, "expires": cac.weeks_passed + 5, "why": "They loved what they saw."})
+	cac.conditional.append({"idx": 0, "objectives": [{"kind": "finish", "n": 2}, {"kind": "beat", "name": "Kofi Mensah"}, {"kind": "pace", "pct": 0.8}], "races_left": 3, "born": 0})
+	cac.scout_now = {"idx": 1, "scout": "Rolf Ashworth", "days_total": 2, "days_done": 0, "scores": []}
+	cac.scout_log.append("Mina Delgado (Titan Junior Programme): watching")
+	Game.career = cac
+	_show_academy()
+	await _snap(dir, "m4h_academy")
 	_show_mgr_weekend()
 	await _snap(dir, "g4e_weekend")
 	_show_mgr_targets()
@@ -1142,6 +1160,7 @@ func _show_mgr_hub() -> void:
 	_btn(bar, "Staff", _show_mgr_staff)
 	_btn(bar, "Sponsors", _show_mgr_sponsors)
 	_btn(bar, "Season targets", _show_mgr_targets)
+	_btn(bar, "Academy (%d)" % m.academy.size(), func() -> void: _show_mgr_academy())
 	_btn(bar, "Standings", _show_mgr_standings)
 	_btn(bar, "History", _show_mgr_history)
 	_btn(bar, "Main menu", func() -> void:
@@ -1855,6 +1874,139 @@ func _show_howto() -> void:
 		_label(b, "- " + line, 14, UiStyle.DIM)
 	var go := _btn(v, "Got it", _show_main, 240)
 	_focus(go)
+
+
+
+# ---------------------------------------------------------------- academies and scouting
+
+func _show_academy() -> void:
+	var c := Game.career
+	var v := _screen("ACADEMIES AND SCOUTS", "Every Formula 1 team runs a junior programme. Their scouts come to races when your reputation is worth a look; a place speeds up your development.")
+	var top := _card(v, "YOUR ACADEMY", 900)
+	if c.academy_member():
+		_label(top, "%s" % c.academy["name"], 22, UiStyle.YELLOW)
+		_label(top, "Development x%.2f   |   $%s per race   |   member since season %d" % [float(c.academy["dev"]), Career.fmt_money(int(c.academy["stipend"])), int(c.academy["since"])], 15)
+		_label(top, "Its feeder team will make you an offer when you move up.", 13, UiStyle.DIM)
+		_btn(top, "Leave the academy  (-2 reputation)", func() -> void:
+			c.leave_academy()
+			c.save()
+			_show_academy(), 340)
+	else:
+		_label(top, "You belong to no academy yet. Good results bring scouts to your races.", 15, UiStyle.DIM)
+	if not c.scout_now.is_empty():
+		var sc := _card(v, "A SCOUT IS COMING", 900, UiStyle.YELLOW)
+		var a := Academy.get_academy(int(c.scout_now["idx"]))
+		_label(sc, "%s from the %s will watch %d race%s." % [c.scout_now["scout"], a["name"], int(c.scout_now["days_total"]), "" if int(c.scout_now["days_total"]) == 1 else "s"], 16, UiStyle.YELLOW)
+		_label(sc, "They judge results against what the car should deliver, your pace against the field, clean driving and consistency.", 13, UiStyle.DIM)
+	if not c.academy_offers.is_empty():
+		_label(v, "OFFICIAL OFFERS  (take your time: they stand for a few weeks)", 13, UiStyle.ACCENT)
+		for i in c.academy_offers.size():
+			var o: Dictionary = c.academy_offers[i]
+			var a2 := Academy.get_academy(int(o["idx"]))
+			var card := _card(v, String(a2["name"]).to_upper(), 900, Color(String(a2["color"])))
+			_label(card, "%s  Development x%.2f, $%s per race, %d years.  Offer stands for %d more weeks." % [o["why"], float(a2["dev"]), Career.fmt_money(int(a2["stipend"])), int(o["years"]), c.weeks_left(o)], 15)
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 10)
+			card.add_child(row)
+			var idx := i
+			_btn(row, "Join this academy", func() -> void:
+				c.accept_academy(idx)
+				c.save()
+				_show_academy(), 280)
+			_btn(row, "Decline", func() -> void:
+				c.decline_academy(idx)
+				c.save()
+				_show_academy(), 160)
+	if not c.conditional.is_empty():
+		_label(v, "CONDITIONAL OFFERS  (meet all of the objectives in a single race)", 13, UiStyle.ACCENT)
+		for cd in c.conditional:
+			var a3 := Academy.get_academy(int(cd["idx"]))
+			var card2 := _card(v, String(a3["name"]).to_upper(), 900, Color(String(a3["color"])))
+			_label(card2, "They will make an official offer if you do all of this within %d race%s:" % [int(cd["races_left"]), "" if int(cd["races_left"]) == 1 else "s"], 15, UiStyle.YELLOW)
+			for ob in cd["objectives"]:
+				_label(card2, "  -  " + Academy.describe(ob), 16)
+	if not c.scout_log.is_empty():
+		var lg := _card(v, "SCOUT REPORTS", 900)
+		for line in c.scout_log.slice(0, 6):
+			_label(lg, String(line), 14, UiStyle.DIM)
+	var ref := _card(v, "THE ACADEMIES", 900)
+	for a4 in Academy.list():
+		var here := c.academy_member() and int(c.academy["idx"]) == int(a4["idx"])
+		_label(ref, "%s%s   development x%.2f   $%s per race   (scouts notice you around reputation %d)" % [a4["name"], "  <- yours" if here else "", float(a4["dev"]), Career.fmt_money(int(a4["stipend"])), int(a4["tier_rep"])], 14,
+			UiStyle.YELLOW if here else UiStyle.TEXT)
+	var back := _btn(v, "Back", _show_hub, 200)
+	_focus(back)
+
+
+func _show_mgr_academy(msg := "", good := false) -> void:
+	var m := Game.manager
+	var v := _screen("ACADEMY AND SCOUTING", "Express interest in young drivers, scout them to learn their true potential, then sign the best into your academy and promote graduates to a race seat.")
+	_label(v, "Budget: $%s     Academy places: %d of %d     Scouting: %s     Stipend per academy driver: $%s per race" % [ManagerCareer.fmt(m.money), m.academy.size(), m.academy_slots(),
+		("%s (E%d J%d)" % [m.staff["scout"]["name"], int(m.staff["scout"]["exp"]), int(m.staff["scout"]["judg"])]) if m.staff.has("scout") else "regional network only (hire a scout in Staff)", ManagerCareer.fmt(m.academy_stipend())], 15, UiStyle.YELLOW)
+	if msg != "":
+		_label(v, msg, 17, UiStyle.GREEN if good else UiStyle.RED)
+	var ac := _card(v, "YOUR ACADEMY", 1000, Color(m.team()["color"]))
+	if m.academy.is_empty():
+		_label(ac, "Empty. Sign a prospect below.", 15, UiStyle.DIM)
+	for i in m.academy.size():
+		var d: Dictionary = m.academy[i]
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 12)
+		ac.add_child(h)
+		var nm := _label(h, "%s  age %d" % [d["name"], int(d["age"])], 16)
+		nm.custom_minimum_size = Vector2(230, 0)
+		_label(h, "skill %d  potential %d  ego %d  teamwork %d" % [int(float(d["skill"]) * 100.0), int(float(d["pot"]) * 100.0), int(d["ego"]), int(d["team"])], 14, UiStyle.DIM)
+		var idx := i
+		for seat in 2:
+			var s := seat
+			var cur: Dictionary = m.team()["drivers"][seat]
+			_btn(h, "To seat %d%s" % [seat + 1, (" (-%s)" % String(cur["name"]).get_slice(" ", 0)) if not cur.is_empty() else " (empty)"], func() -> void:
+				m.promote_academy(idx, s)
+				m.save()
+				_show_mgr_academy("Promoted to the race seat.", true))
+		_btn(h, "Release", func() -> void:
+			m.release_academy(idx)
+			m.save()
+			_show_mgr_academy())
+	var pr := _card(v, "PROSPECTS  (watched ones are scouted twice as fast and warm to you)", 1000)
+	var sorted: Array = m.prospects.duplicate()
+	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var wa := m.watchlist.has(a["name"])
+		var wb := m.watchlist.has(b["name"])
+		if wa != wb:
+			return wa
+		return Academy.estimate(a).y > Academy.estimate(b).y)
+	for p in sorted:
+		var pd: Dictionary = p
+		var watched := m.watchlist.has(pd["name"])
+		var est := Academy.estimate(pd)
+		var h2 := HBoxContainer.new()
+		h2.add_theme_constant_override("separation", 10)
+		pr.add_child(h2)
+		var nm2 := _label(h2, ("* " if watched else "") + "%s  %d  %s" % [pd["name"], int(pd["age"]), pd["series"]], 15, UiStyle.YELLOW if watched else UiStyle.TEXT)
+		nm2.custom_minimum_size = Vector2(235, 0)
+		var sk := _label(h2, "skill %d" % int(float(pd["skill"]) * 100.0), 14, UiStyle.DIM)
+		sk.custom_minimum_size = Vector2(70, 0)
+		var pt := _label(h2, "potential %d-%d" % [int(est.x * 100.0), int(est.y * 100.0)], 14, UiStyle.GREEN if float(pd["scout"]) >= 70.0 else UiStyle.TEXT)
+		pt.custom_minimum_size = Vector2(120, 0)
+		h2.add_child(UiTheme.make_bar(float(pd["scout"]) / 100.0, UiStyle.BLUE, 70))
+		var it := _label(h2, "scouted %d%%  interest %d  rivals %d" % [int(pd["scout"]), int(pd["interest"]), int(pd["rivals"])], 13, UiStyle.DIM)
+		it.custom_minimum_size = Vector2(200, 0)
+		var pname: String = pd["name"]
+		_btn(h2, "Unwatch" if watched else "Watch", func() -> void:
+			m.toggle_watch(pname)
+			m.save()
+			_show_mgr_academy())
+		_btn(h2, "Offer  %d%%  $%s" % [int(m.academy_signing_chance(pd) * 100.0), ManagerCareer.fmt(m.academy_fee(pd))], func() -> void:
+			var res := m.sign_prospect(pname)
+			m.save()
+			_show_mgr_academy(String(res["message"]), res["status"] == "signed"), 0, m.academy.size() >= m.academy_slots())
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 10)
+	v.add_child(bar)
+	_btn(bar, "Hire scouts (Staff)", _show_mgr_staff, 260)
+	var back := _btn(bar, "Back", _show_mgr_hub, 200)
+	_focus(back)
 
 
 

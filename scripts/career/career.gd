@@ -44,6 +44,12 @@ var quali_grid: Array = []           # driver names, fastest first
 var quali_pos := 0
 var quali_time := -1.0
 var strategy := {}               # agreed race strategy {start, pit_lap, accepted}
+var academy := {}                # the F1 academy you belong to: {idx, team, name, dev, stipend, since}
+var academy_offers: Array = []   # firm offers {idx, years, expires, why}
+var conditional: Array = []      # conditional offers {idx, objectives, races_left, born}
+var scout_now := {}              # the scout at your next/current race
+var scout_log: Array[String] = []
+var weeks_passed := 0            # absolute week counter (offers expire after a number of weeks)
 
 
 # ------------------------------------------------------------------ creation
@@ -57,6 +63,8 @@ static func starting_offers() -> Array[Dictionary]:
 		out.append({"team": t[0], "color": t[1], "series_idx": 0, "qn": qn, "car": SeriesData.team_car(0, i),
 			"salary": int(s["salary"] * (0.7 + 0.3 * qn) / 1000.0) * 1000, "years": 2, "role": "Lead rookie",
 			"objective": "Finish in the top %d" % (8 - i + 3), "kind": "start"})
+	out.append({"team": SeriesData.TEAMS[0][7][0], "color": SeriesData.TEAMS[0][7][1], "series_idx": 0, "qn": SeriesData.team_qn(0, 7), "car": SeriesData.team_car(0, 7),
+		"salary": 0, "years": 1, "role": "Independent entry", "objective": "Impress the scouts: no salary, only prize money", "kind": "start", "independent": true})
 	return out
 
 
@@ -66,7 +74,10 @@ static func new_game(name: String, offer: Dictionary) -> Career:
 	c.contract = {"team": offer["team"], "years_left": offer["years"], "salary": offer["salary"], "role": offer["role"]}
 	c.credits = 6000
 	c.build_field()
-	c.news.append("%s signs with %s for the F3 Academy season." % [c.driver_name, offer["team"]])
+	if offer.get("independent", false):
+		c.news.append("%s enters the F3 season as an independent, without a team behind them. Scouts take notice of good results." % c.driver_name)
+	else:
+		c.news.append("%s signs with %s for the F3 Academy season." % [c.driver_name, offer["team"]])
 	return c
 
 
@@ -210,6 +221,11 @@ func step_name() -> String:
 func advance_week() -> void:
 	if week_step < 2:
 		week_step += 1
+		weeks_passed += 1
+		if week_step == 2:
+			prepare_scouts()
+		else:
+			_expire_academy()
 
 
 ## Circuit for the next round. Season 1 starts at the Academy Ring; later seasons rotate the calendar.
@@ -367,6 +383,188 @@ func release(role: String) -> void:
 		staff.erase(role)
 
 
+# ------------------------------------------------------------------ academies and scouts
+
+## The scout at your next race: {idx, scout, days_total, days_done, scores}. Rolled when the race week starts.
+func prepare_scouts() -> void:
+	_expire_academy()
+	if series_idx > 1:
+		scout_now = {}
+		return
+	if not scout_now.is_empty() and int(scout_now["days_done"]) < int(scout_now["days_total"]):
+		return                                                  # a scout who stays for a second day is still here
+	scout_now = {}
+	if race_log.size() < 2:
+		return                                                  # nobody comes until you have a couple of races behind you
+	var r := _rng_for_round()
+	r.seed += 4242
+	if r.randf() > clampf(0.14 + reputation * 0.0065, 0.14, 0.75):
+		return
+	var idx := Academy.pick_academy(reputation, r)
+	scout_now = {"idx": idx, "scout": Academy.scout_name(r), "days_total": 1 + (1 if r.randf() < 0.4 else 0), "days_done": 0, "scores": []}
+	news.insert(0, "A scout from %s will be watching your next race." % Academy.get_academy(idx)["name"])
+
+
+func academy_member() -> bool:
+	return not academy.is_empty()
+
+
+func _dev_gain(gain: float) -> float:
+	return gain * float(academy["dev"]) if (academy_member() and gain > 0.0) else gain
+
+
+func _race_ctx(order: Array[Dictionary], extra: Dictionary, pos: int, finished: bool) -> Dictionary:
+	var names: Array = []
+	for o in order:
+		names.append(o["name"])
+	return {"pos": pos, "finished": finished, "names": names, "me": driver_name, "best_lap": float(extra.get("best_lap", -1.0)),
+		"field_best": float(extra.get("field_best", -1.0)), "lap_times": extra.get("lap_times", []), "penalty_s": float(extra.get("penalty_s", 0.0))}
+
+
+## A scout's verdict after the days he stayed: a firm offer, a conditional one with objectives, or nothing.
+func _scout_report(ctx: Dictionary, exp_pos: int) -> void:
+	if scout_now.is_empty():
+		return
+	var score := Academy.impression(ctx, exp_pos)
+	scout_now["scores"].append(score)
+	scout_now["days_done"] = int(scout_now["days_done"]) + 1
+	var a := Academy.get_academy(int(scout_now["idx"]))
+	scout_log.insert(0, "%s (%s): %s" % [scout_now["scout"], a["name"], "impressed" if score >= float(a["demand"]) else ("watching" if score >= float(a["demand"]) - 14.0 else "not convinced")])
+	if int(scout_now["days_done"]) < int(scout_now["days_total"]):
+		news.insert(0, "The %s scout is staying for another day." % a["name"])
+		return
+	var total := 0.0
+	for x in scout_now["scores"]:
+		total += float(x)
+	var avg := total / float(scout_now["scores"].size())
+	var idx := int(scout_now["idx"])
+	scout_now = {}
+	if academy.get("idx", -1) == idx:
+		news.insert(0, "Your own academy's scout reports back: keep it up.")
+		return
+	for o in academy_offers:
+		if int(o["idx"]) == idx:
+			return
+	var need: float = a["demand"]
+	if avg >= need + 10.0:
+		_firm_offer(idx, "They loved what they saw.")
+	elif avg >= need - 14.0:
+		_conditional_offer(idx, need - avg, ctx, exp_pos)
+	else:
+		news.insert(0, "%s were not convinced this time. Reputation and results bring them back." % a["name"])
+
+
+func _firm_offer(idx: int, why: String) -> void:
+	academy_offers.append({"idx": idx, "years": 2, "expires": weeks_passed + 6, "why": why})
+	news.insert(0, "%s offer you a place in their academy! You have a few weeks to decide." % Academy.get_academy(idx)["name"])
+
+
+## Conditions to meet, all in one race, before the academy makes an official offer. A bigger gap means more of them.
+func _conditional_offer(idx: int, gap: float, ctx: Dictionary, exp_pos: int) -> void:
+	for c in conditional:
+		if int(c["idx"]) == idx:
+			return
+	var r := _rng_for_round()
+	r.seed += idx * 31 + race_log.size()
+	var count := 1 + (1 if gap > 6.0 else 0) + (1 if gap > 11.0 else 0)
+	var kinds: Array[String] = ["finish", "beat", "pace", "consistent", "clean"]
+	for i in range(kinds.size() - 1, 0, -1):
+		var j := r.randi_range(0, i)
+		var tmp := kinds[i]
+		kinds[i] = kinds[j]
+		kinds[j] = tmp
+	var objs: Array = []
+	for k in kinds:
+		if objs.size() >= count:
+			break
+		match k:
+			"finish":
+				objs.append({"kind": "finish", "n": maxi(exp_pos - 1 - (1 if gap > 9.0 else 0), 1)})
+			"beat":
+				var rival := _rival_above()
+				if rival != "":
+					objs.append({"kind": "beat", "name": rival})
+			"pace":
+				objs.append({"kind": "pace", "pct": snappedf(clampf(1.3 - gap * 0.04, 0.5, 1.4), 0.1)})
+			"consistent":
+				objs.append({"kind": "consistent", "pct": snappedf(clampf(2.0 - gap * 0.05, 1.0, 2.2), 0.1)})
+			"clean":
+				objs.append({"kind": "clean"})
+	if objs.is_empty():
+		objs.append({"kind": "finish", "n": maxi(exp_pos - 1, 1)})
+	conditional.append({"idx": idx, "objectives": objs, "races_left": 3, "born": race_log.size()})
+	news.insert(0, "%s want to see more: meet their objectives (all in one race, within 3 races) and they will make an official offer." % Academy.get_academy(idx)["name"])
+
+
+## A driver a little better than you this season: someone to beat.
+func _rival_above() -> String:
+	var ranked := field.duplicate()
+	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return performance(a) > performance(b))
+	for i in ranked.size():
+		if ranked[i]["is_player"]:
+			return String(ranked[maxi(i - 1, 0)]["driver"]) if i > 0 else String(ranked[mini(1, ranked.size() - 1)]["driver"])
+	return ""
+
+
+func _check_conditionals(ctx: Dictionary) -> void:
+	for i in range(conditional.size() - 1, -1, -1):
+		var c: Dictionary = conditional[i]
+		if int(c["born"]) >= race_log.size():
+			continue                                            # offered after this very race: it counts from the next one
+		var all_met := true
+		for o in c["objectives"]:
+			if not Academy.is_met(o, ctx):
+				all_met = false
+		var name: String = Academy.get_academy(int(c["idx"]))["name"]
+		if all_met:
+			conditional.remove_at(i)
+			_firm_offer(int(c["idx"]), "You met every objective.")
+		else:
+			c["races_left"] = int(c["races_left"]) - 1
+			if int(c["races_left"]) <= 0:
+				conditional.remove_at(i)
+				news.insert(0, "%s's conditions lapsed: they have moved on." % name)
+
+
+func _expire_academy() -> void:
+	for i in range(academy_offers.size() - 1, -1, -1):
+		if weeks_passed > int(academy_offers[i]["expires"]):
+			news.insert(0, "The offer from %s has expired." % Academy.get_academy(int(academy_offers[i]["idx"]))["name"])
+			academy_offers.remove_at(i)
+
+
+func weeks_left(offer: Dictionary) -> int:
+	return maxi(int(offer["expires"]) - weeks_passed, 0)
+
+
+func accept_academy(i: int) -> String:
+	if i < 0 or i >= academy_offers.size():
+		return "That offer is gone."
+	var idx := int(academy_offers[i]["idx"])
+	var a := Academy.get_academy(idx)
+	academy = {"idx": idx, "team": a["team"], "name": a["name"], "dev": a["dev"], "stipend": a["stipend"], "since": season}
+	reputation = clampf(reputation + 2.0 + float(4 - idx) * 1.5, 0.0, 100.0)
+	academy_offers.clear()
+	for k in range(conditional.size() - 1, -1, -1):
+		if int(conditional[k]["idx"]) == idx:
+			conditional.remove_at(k)
+	news.insert(0, "You joined the %s: development x%.2f and $%s per race." % [a["name"], float(a["dev"]), fmt_money(int(a["stipend"]))])
+	return ""
+
+
+func decline_academy(i: int) -> void:
+	if i >= 0 and i < academy_offers.size():
+		news.insert(0, "You turned down %s." % Academy.get_academy(int(academy_offers[i]["idx"]))["name"])
+		academy_offers.remove_at(i)
+
+
+func leave_academy() -> void:
+	if academy_member():
+		news.insert(0, "You left the %s." % academy["name"])
+		academy = {}
+		reputation = clampf(reputation - 2.0, 0.0, 100.0)
+
+
 # ------------------------------------------------------------------ pre-race strategy
 
 ## Chance the team accepts the driver's strategy: reputation, role in the team and rating decide how much weight you carry.
@@ -485,7 +683,14 @@ func record_race(order: Array[Dictionary], extra := {}) -> Dictionary:
 	credits += team_credit + obey_bonus
 	var delta := float(exp_pos - pos)
 	reputation = clampf(reputation + clampf(delta * 1.3, -3.0, 4.5) + (2.0 if pos == 1 and finished else 0.0), 0.0, 100.0)
-	rating = clampf(rating + clampf(delta * 0.18, -0.3, 0.6), 30.0, 98.0)
+	rating = clampf(rating + _dev_gain(clampf(delta * 0.18, -0.3, 0.6)), 30.0, 98.0)
+	var ctx := _race_ctx(order, extra, pos, finished)
+	_check_conditionals(ctx)
+	_scout_report(ctx, exp_pos)
+	if academy_member():
+		money += int(academy["stipend"])
+		rating = clampf(rating + 0.35 * (float(academy["dev"]) - 1.0), 30.0, 98.0)
+	weeks_passed += 1
 	form = clampf(form * 0.7 + delta * 0.012, -0.08, 0.08)
 	# Relationship with the principal: following his calls builds trust, refusing costs it (less if you were proved right).
 	var refused := int(extra.get("tp_refused", 0))
@@ -596,7 +801,7 @@ func train() -> bool:
 	if not can_train():
 		return false
 	money -= training_cost()
-	rating = clampf(rating + 1.8 * (1.0 - rating / 110.0), 30.0, 98.0)
+	rating = clampf(rating + _dev_gain(1.8 * (1.0 - rating / 110.0)), 30.0, 98.0)
 	trained_round = round_idx + season * 100
 	news.insert(0, "Simulator week: rating is now %.1f." % rating)
 	return true
@@ -669,6 +874,18 @@ func generate_offers() -> void:
 						"salary": _offer_salary(series_idx + 1, qn), "years": 2, "role": "Rookie in %s" % nxt["short"],
 						"objective": "Learn and score points", "kind": "promotion"})
 					added += 1
+	if academy_member() and series_idx < SeriesData.SERIES.size() - 1:       # the academy's feeder team wants you
+		var nxt_i := series_idx + 1
+		var ai := int(academy["idx"])
+		var tm: Array = SeriesData.TEAMS[nxt_i][ai]
+		var have := false
+		for o in offers:
+			if o["team"] == tm[0]:
+				have = true
+		if not have and (pos <= 5 or reputation >= 25.0):
+			var qn2 := SeriesData.team_qn(nxt_i, ai)
+			offers.append({"team": tm[0], "color": tm[1], "series_idx": nxt_i, "qn": qn2, "car": SeriesData.team_car(nxt_i, ai), "salary": int(float(_offer_salary(nxt_i, qn2)) * 1.1 / 1000.0) * 1000,
+				"years": 2, "role": "Academy graduate", "objective": "Repay the academy's faith", "kind": "promotion"})
 	while offers.size() > 5:                       # keep the screen readable: drop the least relevant transfers first
 		var drop := -1
 		for i in offers.size():
@@ -765,7 +982,7 @@ func to_dict() -> Dictionary:
 		"series_idx": series_idx, "round_idx": round_idx, "contract": contract, "points": points, "results": results,
 		"history": history, "news": news, "phase": phase, "offers": offers, "trained_round": trained_round,
 		"credits": credits, "week_step": week_step, "staff": staff, "upgrades": upgrades, "form": form, "licence": licence,
-		"practice_bonus": practice_bonus, "practiced_round": practiced_round, "race_log": race_log, "strategy": strategy, "rapport": rapport, "quali_round": quali_round, "quali_grid": quali_grid, "quali_pos": quali_pos, "quali_time": quali_time}
+		"practice_bonus": practice_bonus, "practiced_round": practiced_round, "race_log": race_log, "strategy": strategy, "rapport": rapport, "academy": academy, "academy_offers": academy_offers, "conditional": conditional, "scout_now": scout_now, "scout_log": scout_log, "weeks_passed": weeks_passed, "quali_round": quali_round, "quali_grid": quali_grid, "quali_pos": quali_pos, "quali_time": quali_time}
 
 
 static func from_dict(d: Dictionary) -> Career:
@@ -785,6 +1002,13 @@ static func from_dict(d: Dictionary) -> Career:
 	c.form = float(d.get("form", 0.0))
 	c.rapport = float(d.get("rapport", 55.0))
 	c.quali_round = int(d.get("quali_round", -1))
+	c.academy = d.get("academy", {})
+	c.academy_offers = d.get("academy_offers", [])
+	c.conditional = d.get("conditional", [])
+	c.scout_now = d.get("scout_now", {})
+	for sl in d.get("scout_log", []):
+		c.scout_log.append(String(sl))
+	c.weeks_passed = int(d.get("weeks_passed", 0))
 	c.quali_grid = d.get("quali_grid", [])
 	c.quali_pos = int(d.get("quali_pos", 0))
 	c.quali_time = float(d.get("quali_time", -1.0))

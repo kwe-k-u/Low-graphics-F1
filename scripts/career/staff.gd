@@ -7,11 +7,12 @@ extends RefCounted
 ##   coach     - post-race: which corners went wrong, why, and how to fix them
 
 const ROLES: Array[String] = ["principal", "engineer", "coach"]
-const ROLE_TITLES := {"principal": "Team Principal", "engineer": "Race Engineer", "coach": "Driver Coach"}
+const ROLE_TITLES := {"principal": "Team Principal", "engineer": "Race Engineer", "coach": "Driver Coach", "scout": "Talent Scout"}
 const ROLE_BLURB := {
 	"principal": "Calls the strategy and the stops. Better judgment = better pit windows and tyre choices.",
 	"engineer": "Reads your handling and tells you what to change on the car. Experience = more findings; judgment = right ones.",
 	"coach": "Debriefs every race corner by corner. Experience = more corners covered; judgment = the right reasons.",
+	"scout": "Watches the junior ranks: prospects reveal their true potential faster and new talents turn up more often.",
 }
 const FIRST: Array[String] = ["Harold", "Mina", "Teo", "Sunita", "Gabriel", "Ines", "Rolf", "Amara", "Dmitri", "Lucia", "Yusuf", "Greta", "Pavel", "Noor", "Tariq", "Elin"]
 const LAST: Array[String] = ["Ashworth", "Delgado", "Kimura", "Brandt", "Okoye", "Ferrari", "Lund", "Marek", "Santos", "Quinn", "Haas", "Vidal", "Reyes", "Novak", "Tran", "Wolfe"]
