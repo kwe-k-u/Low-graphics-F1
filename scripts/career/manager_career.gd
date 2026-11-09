@@ -7,6 +7,8 @@ extends RefCounted
 
 const SAVE_PATH := "user://manager.json"
 const MAX_DEV := 8
+const CAR_W := 0.16            # weight of the car in expected performance (the driver counts for more than in real F1, for gameplay)
+const SKILL_W := 0.42
 const DEV_STEP := 0.012            # each development level is +1.2% on that car system
 const KINDS := {"engine": "Engine (power)", "aero": "Aerodynamics (downforce)", "chassis": "Chassis and tyres (grip)"}
 const DRIVER_ROLES: Array[String] = ["engineer", "coach"]
@@ -40,13 +42,13 @@ const SACK_AT := 18.0
 
 static func econ(series_i: int) -> Dictionary:
 	if series_i <= 1:
-		return {"sponsor": 250000, "prize_pt": 12000, "upgrade": 300000, "start": 2400000}
-	return {"sponsor": 1500000, "prize_pt": 90000, "upgrade": 1800000, "start": 14000000}
+		return {"sponsor": 250000, "prize_pt": 8000, "upgrade": 500000, "start": 2400000}
+	return {"sponsor": 1600000, "prize_pt": 60000, "upgrade": 3000000, "start": 15000000}
 
 
 static func driver_wage(skill: float, series_i: int) -> int:
 	var base := float(SeriesData.series(series_i)["salary"])
-	return int(base * (0.35 + 2.2 * maxf(skill - 0.42, 0.0)) / 1000.0) * 1000
+	return int(base * (0.3 + 4.0 * maxf(skill - 0.42, 0.0)) / 1000.0) * 1000
 
 
 func rounds_total() -> int:
@@ -63,11 +65,11 @@ func team() -> Dictionary:
 
 # ---------------------------------------------------------------- creation
 
-static func new_game(name: String, series_i: int, team_i: int) -> ManagerCareer:
+static func new_game(name: String, series_i: int, team_i: int, seed_value := -1) -> ManagerCareer:
 	var m := ManagerCareer.new()
 	m.manager_name = name
 	m.series_idx = clampi(series_i, 1, 2)
-	m.seed_v = randi() % 100000
+	m.seed_v = randi() % 100000 if seed_value < 0 else seed_value
 	m.player_team = team_i
 	m.money = int(econ(m.series_idx)["start"])
 	m.staff["principal"] = {"role": "principal", "name": name, "exp": 32, "judg": 36, "salary": 0}
@@ -99,9 +101,10 @@ func _free_names(taken: Array) -> Array[String]:
 
 func _gen_driver(r: RandomNumberGenerator, name: String, level: float) -> Dictionary:
 	var age := r.randi_range(19, 34)
-	var skill := clampf(0.50 + level * 0.30 + r.randf_range(-0.10, 0.10), 0.40, 0.95)
+	var skill := clampf(0.55 + level * 0.20 + r.randf_range(-0.10, 0.10), 0.40, 0.95)
 	var pot := clampf(skill + maxf(0.0, (29 - age) * 0.012) + r.randf_range(0.0, 0.05), skill, 0.98)
-	return {"name": name, "skill": skill, "pot": pot, "age": age, "years": r.randi_range(1, 3), "wage": driver_wage(skill, series_idx)}
+	return {"name": name, "skill": skill, "pot": pot, "age": age, "years": r.randi_range(1, 3), "wage": driver_wage(skill, series_idx),
+		"ego": r.randi_range(20, 95), "team": r.randi_range(20, 95)}
 
 
 ## Builds the whole league for the current series. `keep` = the player's drivers who come along.
@@ -115,8 +118,9 @@ func _build_league(keep: Array) -> void:
 	var defs: Array = SeriesData.TEAMS[series_idx]
 	for i in defs.size():
 		var qn := SeriesData.team_qn(series_idx, i)
-		var t := {"name": defs[i][0], "color": defs[i][1], "base": qn,
-			"dev": {"engine": r.randi_range(0, 2), "aero": r.randi_range(0, 2), "chassis": r.randi_range(0, 2)}, "drivers": []}
+		var t := {"name": defs[i][0], "color": defs[i][1], "base": qn, "dev": {}, "drivers": [], "pair": "", "together": 0,
+			"research": ResearchTree.initial(series_idx, qn, r)}
+		sync_dev(t)
 		for seat in 2:
 			if i == player_team and seat < keep.size():
 				t["drivers"].append(keep[seat])
@@ -139,9 +143,12 @@ func _new_season_setup() -> void:
 		for d in t["drivers"]:
 			if not d.is_empty():
 				driver_pts[d["name"]] = 0
-	objective = clampi(strength_rank(player_team) - (1 if board >= 65.0 or reputation >= 30.0 else 0), 1, teams.size())
-	if strength_rank(player_team) == 1:
-		objective = 1
+	var ambition := 1 if (board >= 65.0 or reputation >= 30.0) else 0
+	var expect := strength_rank(player_team)
+	if not history.is_empty() and history[history.size() - 1]["team"] == team()["name"]:
+		# The board remembers: expectations follow the team's standing and last result, not just today's strength.
+		expect = int(round((float(base_rank(player_team)) + float(history[history.size() - 1]["rank"])) / 2.0))
+	objective = clampi(expect - ambition, 1, teams.size())
 	phase = "hub"
 	_update_principal()
 
@@ -159,8 +166,58 @@ func dev_levels(t: Dictionary) -> int:
 	return int(d["engine"]) + int(d["aero"]) + int(d["chassis"])
 
 
+## Development levels are derived from the finished research nodes (kept in t["dev"] for quick reads).
+func sync_dev(t: Dictionary) -> void:
+	t["dev"] = {"engine": ResearchTree.levels(t["research"], "engine"), "aero": ResearchTree.levels(t["research"], "aero"),
+		"chassis": ResearchTree.levels(t["research"], "chassis")}
+
+
+func is_mine(t: Dictionary) -> bool:
+	return t["name"] == team()["name"]
+
+
+## Driver chemistry of a team, 0..100. Two big egos of similar speed clash; teamwork, a clear number one, years together,
+## the driver simulator and a good coach help. Below 50 the drivers fight on the grid.
+func chemistry_of(a: Dictionary, b: Dictionary, t: Dictionary) -> float:
+	if a.is_empty() or b.is_empty():
+		return 60.0
+	var rivalry := minf(float(a["ego"]), float(b["ego"])) / 100.0 * clampf(1.0 - absf(float(a["skill"]) - float(b["skill"])) / 0.25, 0.0, 1.0)
+	var coop := (float(a["team"]) + float(b["team"])) / 200.0
+	var v := 50.0 + 30.0 * coop - 42.0 * rivalry
+	if absf(float(a["skill"]) - float(b["skill"])) > 0.12:
+		v += 8.0                                   # a clear number one settles who gets priority
+	v += minf(float(t.get("together", 0)), 3.0) * 4.0
+	v += ResearchTree.chem_bonus(t["research"])
+	if is_mine(t) and staff.has("coach"):
+		v += 10.0 * Staff.quality(staff["coach"])
+	return clampf(v, 0.0, 100.0)
+
+
+func chemistry(t: Dictionary) -> float:
+	return chemistry_of(t["drivers"][0], t["drivers"][1], t)
+
+
+static func chem_label(v: float) -> String:
+	if v >= 75.0:
+		return "Great"
+	if v >= 55.0:
+		return "Good"
+	if v >= 40.0:
+		return "Tense"
+	return "Toxic"
+
+
+## Chemistry the team would have if `cand` took `seat`.
+func chemistry_if(cand: Dictionary, seat: int) -> float:
+	var t := team()
+	var other: Dictionary = t["drivers"][1 - seat]
+	var tt := t.duplicate()
+	tt["together"] = 0
+	return chemistry_of(cand, other, tt)
+
+
 func car_rating(t: Dictionary) -> float:
-	return float(t["base"]) + float(dev_levels(t)) / (MAX_DEV * 3.0) * 0.35
+	return float(t["base"]) * 0.7 + float(dev_levels(t)) / (MAX_DEV * 3.0) * 0.8
 
 
 func avg_skill(t: Dictionary) -> float:
@@ -175,7 +232,17 @@ func avg_skill(t: Dictionary) -> float:
 
 ## Expected performance: the car and the drivers combined (the same numbers the simulated races use).
 func strength(t: Dictionary) -> float:
-	return car_rating(t) * 0.55 + avg_skill(t) * 0.45
+	var sev := clampf((50.0 - chemistry(t)) / 50.0, 0.0, 1.0)
+	return car_rating(t) * CAR_W + avg_skill(t) * SKILL_W - 0.04 * sev
+
+
+func base_rank(ti: int) -> int:
+	var mine := float(teams[ti]["base"])
+	var rank := 1
+	for i in teams.size():
+		if i != ti and float(teams[i]["base"]) > mine:
+			rank += 1
+	return rank
 
 
 func strength_rank(ti: int) -> int:
@@ -240,7 +307,7 @@ func grid_specs() -> Array[Dictionary]:
 	var specs: Array[Dictionary] = []
 	for ti in teams.size():
 		var t: Dictionary = teams[ti]
-		var qn := clampf(float(t["base"]), 0.0, 1.0)
+		var qn := 0.5 + (clampf(float(t["base"]), 0.0, 1.0) - 0.5) * 0.55      # compressed: closer racing than the raw car ladder
 		var dev: Dictionary = t["dev"]
 		var mine := ti == player_team
 		for seat in 2:
@@ -249,7 +316,8 @@ func grid_specs() -> Array[Dictionary]:
 				continue
 			var skill := float(d["skill"])
 			specs.append({"name": d["name"], "color": Color(String(t["color"])), "is_player": mine and seat == 0, "team": t["name"],
-				"tp": mine, "ai_controlled": mine, "ai_skill": 0.86 + 0.12 * skill,
+				"tp": mine, "ai_controlled": mine, "ai_skill": 0.86 + 0.12 * skill, "chem": chemistry(t),
+				"pit_mult": ResearchTree.pit_mult(t["research"]), "wear_mult": ResearchTree.wear_mult(t["research"]),
 				"power": float(s["power"]) * (0.92 + 0.16 * qn) * (1.0 + DEV_STEP * int(dev["engine"])),
 				"grip": float(s["grip"]) * (0.97 + 0.06 * qn) * (1.0 + DEV_STEP * int(dev["chassis"])),
 				"downforce": float(s["downforce"]) * (0.95 + 0.10 * qn) * (1.0 + DEV_STEP * int(dev["aero"])),
@@ -273,8 +341,9 @@ func sim_race() -> Array[Dictionary]:
 		for d in t["drivers"]:
 			if d.is_empty():
 				continue
-			var perf := car_rating(t) * 0.55 + float(d["skill"]) * 0.45 + r.randfn(0.0, 0.055)
-			scored.append({"name": d["name"], "finished": r.randf() > 0.05, "perf": perf})
+			var sev := clampf((50.0 - chemistry(t)) / 50.0, 0.0, 1.0)
+			var perf := car_rating(t) * CAR_W + float(d["skill"]) * SKILL_W + r.randfn(0.0, 0.10) - 0.04 * sev
+			scored.append({"name": d["name"], "finished": r.randf() > 0.05 + 0.10 * sev, "perf": perf})
 	scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a["finished"] != b["finished"]:
 			return a["finished"]
@@ -292,7 +361,7 @@ func running_cost_per_race() -> int:
 	for role in DRIVER_ROLES:
 		if staff.has(role):
 			wages += int(staff[role]["salary"])
-	var overhead := float(econ(series_idx)["sponsor"]) * 0.5 * rounds_total()
+	var overhead := float(econ(series_idx)["sponsor"]) * 0.7 * rounds_total()
 	return int((wages + overhead) / float(rounds_total()))
 
 
@@ -336,6 +405,7 @@ func record_race(order: Array[Dictionary]) -> Dictionary:
 	var res := {"season": season, "round": round_idx + 1, "circuit": circuit_for_round(), "venue": venue(), "pos": mine_pos,
 		"points": mine_pts, "team_rank": race_rank, "expected": expected, "income": income, "cost": cost, "board": delta}
 	race_log.append(res)
+	_advance_research()
 	round_idx += 1
 	if round_idx >= rounds_total():
 		_end_season()
@@ -372,22 +442,52 @@ func player_rank() -> int:
 
 # ---------------------------------------------------------------- development
 
-func upgrade_cost(kind: String) -> int:
-	var lvl := int(team()["dev"][kind])
-	var q := Staff.quality(staff["engineer"]) if staff.has("engineer") else 0.0
-	return int(float(econ(series_idx)["upgrade"]) * (1.0 + 0.5 * lvl) * (1.0 - 0.25 * q) / 1000.0) * 1000
+func engineer_quality() -> float:
+	return Staff.quality(staff["engineer"]) if staff.has("engineer") else 0.0
 
 
-func can_upgrade(kind: String) -> bool:
-	return int(team()["dev"][kind]) < MAX_DEV and money >= upgrade_cost(kind)
+func research_cost(id: String) -> int:
+	return ResearchTree.cost(id, int(econ(series_idx)["upgrade"]), team()["research"], engineer_quality())
 
 
-func buy_upgrade(kind: String) -> bool:
-	if not can_upgrade(kind):
-		return false
-	money -= upgrade_cost(kind)
-	team()["dev"][kind] = int(team()["dev"][kind]) + 1
-	return true
+func research_slots_free() -> int:
+	var r: Dictionary = team()["research"]
+	return ResearchTree.slots(r) - r["active"].size()
+
+
+## "" when started, otherwise the reason it can't be.
+func start_research(id: String) -> String:
+	var r: Dictionary = team()["research"]
+	var st := ResearchTree.state(r, id)
+	if st == "done":
+		return "Already researched."
+	if st == "active":
+		return "Already in progress."
+	if st == "locked":
+		return "Needs: %s." % ", ".join(ResearchTree.missing(r, id))
+	if research_slots_free() <= 0:
+		return "Every research slot is busy."
+	var c := research_cost(id)
+	if money < c:
+		return "You can't afford $%s." % fmt(c)
+	money -= c
+	r["active"].append({"id": id, "left": ResearchTree.rounds(id)})
+	return ""
+
+
+## Called after every race: active projects move one race closer to done.
+func _advance_research() -> void:
+	var r: Dictionary = team()["research"]
+	var still: Array = []
+	for a in r["active"]:
+		a["left"] = int(a["left"]) - 1
+		if int(a["left"]) <= 0:
+			r["done"].append(a["id"])
+			news.append("Research complete: %s." % ResearchTree.node(a["id"])["name"])
+		else:
+			still.append(a)
+	r["active"] = still
+	sync_dev(team())
 
 
 func hire(role: String, member: Dictionary) -> bool:
@@ -452,14 +552,15 @@ func _end_season() -> void:
 	var gap := rank - objective
 	var verdict := "Target met"
 	var dboard := 0.0
+	board += (60.0 - board) * 0.25                      # trust fades back towards neutral
 	if gap <= 0:
-		dboard = 14.0 + 4.0 * float(-gap)
+		dboard = 10.0 + 4.0 * float(-gap)
 	elif gap == 1:
 		verdict = "Just missed the target"
-		dboard = -6.0
+		dboard = -9.0
 	else:
 		verdict = "Target missed"
-		dboard = -10.0 - 6.0 * float(gap - 1)
+		dboard = -16.0 - 8.0 * float(gap - 1)
 	board = clampf(board + dboard, 0.0, 100.0)
 	var bonus := int(float(econ(series_idx)["sponsor"]) * rounds_total() * maxf(0.7 - 0.18 * (rank - 1), 0.0))
 	money += bonus
@@ -467,6 +568,10 @@ func _end_season() -> void:
 	history.append({"season": season, "series": int(series_idx), "team": team()["name"], "rank": rank, "points": int(team_pts.get(team()["name"], 0)),
 		"objective": objective, "verdict": verdict, "champion": tt[0]["name"], "driver_champion": dt[0]["name"], "bonus": bonus, "board": board})
 	news.append("Season %d: %s finished P%d (target P%d). %s." % [season, team()["name"], rank, objective, verdict])
+	for t in teams:
+		var key := "%s|%s" % [t["drivers"][0].get("name", ""), t["drivers"][1].get("name", "")]
+		t["together"] = int(t.get("together", 0)) + 1 if t.get("pair", "") == key else 0
+		t["pair"] = key
 	_age_drivers()
 	_develop_rivals()
 	phase = "season_end"
@@ -493,7 +598,7 @@ func _age_drivers() -> void:
 	for pair in all:
 		var d: Dictionary = pair[0]
 		d["age"] = int(d["age"]) + 1
-		var grow := 1.0 + (0.9 * coach_q if pair[1] else 0.0)
+		var grow := 1.0 + ((0.9 * coach_q + ResearchTree.growth_bonus(team()["research"])) if pair[1] else 0.0)
 		if int(d["age"]) < 29:
 			d["skill"] = minf(float(d["skill"]) + (float(d["pot"]) - float(d["skill"])) * 0.3 * grow + r.randf_range(-0.01, 0.015), 0.98)
 		elif int(d["age"]) >= 33:
@@ -506,14 +611,12 @@ func _develop_rivals() -> void:
 	var r := _rng(11)
 	for i in teams.size():
 		var t: Dictionary = teams[i]
-		t["base"] = clampf(float(t["base"]) + (0.5 - float(t["base"])) * 0.12 + r.randf_range(-0.05, 0.05), 0.0, 1.0)
+		t["base"] = clampf(float(t["base"]) + (0.5 - float(t["base"])) * 0.3 + r.randf_range(-0.09, 0.09), 0.0, 1.0)
 		if i == player_team:
 			continue
-		var gains := r.randi_range(0, 2) + (1 if float(t["base"]) > 0.55 else 0)
-		for g in gains:
-			var k: String = KINDS.keys()[r.randi() % 3]
-			if int(t["dev"][k]) < MAX_DEV:
-				t["dev"][k] = int(t["dev"][k]) + 1
+		var gains := r.randi_range(1, 2) + (1 if float(t["base"]) < 0.4 else 0)       # trailing teams catch up faster
+		ResearchTree.grow(t["research"], gains, r)
+		sync_dev(t)
 		# AI teams quietly renew their drivers.
 		for d in t["drivers"]:
 			if not d.is_empty() and int(d["years"]) <= 0:
@@ -643,6 +746,20 @@ static func from_dict(d: Dictionary) -> ManagerCareer:
 	m.seed_v = int(d.get("seed_v", 1))
 	if m.teams.is_empty() or m.player_team >= m.teams.size() or not m.staff.has("principal"):
 		return null
+	var mr := RandomNumberGenerator.new()
+	mr.seed = m.seed_v
+	for t in m.teams:
+		if not t.has("research"):
+			t["research"] = ResearchTree.initial(m.series_idx, float(t["base"]), mr)
+		for dr in t["drivers"]:
+			if not dr.is_empty() and not dr.has("ego"):
+				dr["ego"] = mr.randi_range(20, 95)
+				dr["team"] = mr.randi_range(20, 95)
+		m.sync_dev(t)
+	for dr in m.pool:
+		if not dr.has("ego"):
+			dr["ego"] = mr.randi_range(20, 95)
+			dr["team"] = mr.randi_range(20, 95)
 	return m
 
 

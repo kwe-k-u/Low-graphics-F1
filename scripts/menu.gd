@@ -40,6 +40,12 @@ func _ready() -> void:
 		return
 	if "--manager-test" in args:
 		Game.manager = ManagerCareer.new_game("Test Principal", 2, 3)
+		if "--toxic" in args:                                   # test hook: a pair of rival egos who will fight
+			for d in Game.manager.team()["drivers"]:
+				d["ego"] = 95
+				d["team"] = 20
+				d["skill"] = 0.7
+			print("[manager] test chemistry: %.0f" % Game.manager.chemistry(Game.manager.team()))
 		Game.in_manager_flow = true
 		Game.start_manager_race.call_deferred()
 		return
@@ -679,7 +685,7 @@ func _show_negotiation(offer: Dictionary) -> void:
 	_label(ctl, "Salary per season", 15, UiStyle.DIM)
 	var ask_label := _label(ctl, "", 24, UiStyle.YELLOW)
 	var slider := HSlider.new()
-	slider.min_value = base * 0.8
+	slider.min_value = base
 	slider.max_value = base * 1.6
 	slider.step = maxf(1000.0, base * 0.01)
 	slider.value = base
@@ -700,8 +706,11 @@ func _show_negotiation(offer: Dictionary) -> void:
 	ctl.add_child(buttons)
 
 	var update_label := func() -> void:
-		ask_label.text = "$%s   (%+d%% vs offer)" % [Career.fmt_money(int(slider.value)), int(round((slider.value / base - 1.0) * 100.0))]
+		var chance := c.acceptance_chance(offer, int(slider.value), years.selected + 1)
+		ask_label.text = "$%s   (%+d%% vs offer)   -   %d%% chance they accept" % [Career.fmt_money(int(slider.value)), int(round((slider.value / base - 1.0) * 100.0)), int(round(chance * 100.0))]
+		ask_label.add_theme_color_override("font_color", UiStyle.GREEN if chance >= 0.8 else (UiStyle.YELLOW if chance >= 0.35 else UiStyle.RED))
 	slider.value_changed.connect(func(_v: float) -> void: update_label.call())
+	years.item_selected.connect(func(_i: int) -> void: update_label.call())
 	update_label.call()
 
 	var show_buttons: Callable
@@ -886,6 +895,8 @@ func _show_mgr_new() -> void:
 	tm.custom_minimum_size = Vector2(560, 42)
 	v.add_child(tm)
 	var info := _label(v, "", 16, UiStyle.YELLOW)
+	var info2 := _label(v, "", 15, UiStyle.DIM)
+	var seed_pick := randi() % 100000
 	var fill := func() -> void:
 		tm.clear()
 		for t in SeriesData.TEAMS[ser.selected + 1]:
@@ -893,6 +904,12 @@ func _show_mgr_new() -> void:
 		tm.select(tm.item_count - 1)
 	var describe := func() -> void:
 		var si := ser.selected + 1
+		var probe := ManagerCareer.new_game("probe", si, tm.selected, seed_pick)
+		var pt := probe.team()
+		var ch := probe.chemistry(pt)
+		info2.text = "Research already done: %d of %d (focus: %s)   |   drivers %s and %s, chemistry %d (%s)%s" % [
+			ResearchTree.done_count(pt["research"]), ResearchTree.NODES.size(), pt["research"]["focus"], pt["drivers"][0]["name"], pt["drivers"][1]["name"],
+			int(ch), ManagerCareer.chem_label(ch), " - they fight!" if ch < 50.0 else ""]
 		var qn := SeriesData.team_qn(si, tm.selected)
 		var e := ManagerCareer.econ(si)
 		info.text = "Car quality %d%%   |   starting budget $%s   |   %s" % [int(qn * 100.0), ManagerCareer.fmt(int(e["start"])), "a title contender" if tm.selected == 0 else ("a midfield team" if tm.selected < tm.item_count - 1 else "a back-marker: low expectations, little money to waste")]
@@ -906,7 +923,7 @@ func _show_mgr_new() -> void:
 	row.add_theme_constant_override("separation", 14)
 	v.add_child(row)
 	var go := _btn(row, "Start career", func() -> void:
-		Game.manager = ManagerCareer.new_game(name_edit.text.strip_edges() if name_edit.text.strip_edges() != "" else "Principal", ser.selected + 1, tm.selected)
+		Game.manager = ManagerCareer.new_game(name_edit.text.strip_edges() if name_edit.text.strip_edges() != "" else "Principal", ser.selected + 1, tm.selected, seed_pick)
 		Game.in_manager_flow = true
 		Game.manager.save()
 		_route_manager(), 220)
@@ -929,6 +946,10 @@ func _show_mgr_hub() -> void:
 	var brow := _row(c1, "Board", "%d%%" % int(m.board), UiStyle.GREEN if m.board >= 50.0 else (UiStyle.YELLOW if m.board > 30.0 else UiStyle.RED))
 	_row(c1, "Target", "Finish P%d or better" % m.objective, UiStyle.YELLOW)
 	_row(c1, "Standing", "P%d (strength says P%d)" % [m.player_rank(), m.strength_rank(m.player_team)])
+	var chem := m.chemistry(t)
+	_row(c1, "Chemistry", "%d  %s%s" % [int(chem), ManagerCareer.chem_label(chem), "  - they will fight!" if chem < 50.0 else ""],
+		UiStyle.GREEN if chem >= 55.0 else (UiStyle.YELLOW if chem >= 40.0 else UiStyle.RED))
+	_row(c1, "Research", "%d of %d nodes%s" % [ResearchTree.done_count(t["research"]), ResearchTree.NODES.size(), "  (%d active)" % t["research"]["active"].size() if not t["research"]["active"].is_empty() else ""])
 	_label(c1, "CAR", 13, UiStyle.ACCENT)
 	for k in ManagerCareer.KINDS:
 		var lvl := int(t["dev"][k])
@@ -982,7 +1003,7 @@ func _show_mgr_hub() -> void:
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 10)
 	v.add_child(bar)
-	_btn(bar, "Car development", _show_mgr_garage)
+	_btn(bar, "Research", _show_mgr_garage)
 	_btn(bar, "Drivers", _show_mgr_drivers)
 	_btn(bar, "Staff", _show_mgr_staff)
 	_btn(bar, "Standings", _show_mgr_standings)
@@ -997,28 +1018,46 @@ func _show_mgr_hub() -> void:
 func _show_mgr_garage() -> void:
 	var m := Game.manager
 	var t := m.team()
-	var v := _screen("CAR DEVELOPMENT  -  %s" % t["name"], "Each level adds 1.2%% to that system. A good race engineer makes development cheaper. Rivals develop too.")
-	_label(v, "Budget: $%s     Car rating %d     Rank by strength P%d" % [ManagerCareer.fmt(m.money), int(m.car_rating(t) * 100.0), m.strength_rank(m.player_team)], 20, UiStyle.YELLOW)
+	var r: Dictionary = t["research"]
+	var v := _screen("RESEARCH  -  %s" % t["name"], "Each car node is +2 levels (+2.4%) on that system. Nodes need their prerequisites, cost money and take races to finish.")
+	_label(v, "Budget: $%s     Slots: %d of %d free     Researched: %d of %d     Car rating %d (P%d by strength)" % [
+		ManagerCareer.fmt(m.money), m.research_slots_free(), ResearchTree.slots(r), ResearchTree.done_count(r), ResearchTree.NODES.size(),
+		int(m.car_rating(t) * 100.0), m.strength_rank(m.player_team)], 17, UiStyle.YELLOW)
 	_mgr_msg = _label(v, "", 16, UiStyle.GREEN)
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 16)
+	row.add_theme_constant_override("separation", 8)
 	v.add_child(row)
-	for k in ManagerCareer.KINDS:
-		var kind: String = k
-		var card := _card(row, String(ManagerCareer.KINDS[kind]).to_upper(), 330, Color(t["color"]))
-		var lvl := int(t["dev"][kind])
-		card.add_child(UiTheme.make_bar(float(lvl) / ManagerCareer.MAX_DEV, Color(t["color"]).lightened(0.25), 280))
-		_label(card, "Level %d of %d   (+%.1f%%)" % [lvl, ManagerCareer.MAX_DEV, lvl * ManagerCareer.DEV_STEP * 100.0], 16)
-		if lvl >= ManagerCareer.MAX_DEV:
-			_label(card, "Fully developed", 16, UiStyle.GREEN)
-		else:
-			_btn(card, "Upgrade  -  $%s" % ManagerCareer.fmt(m.upgrade_cost(kind)), func() -> void:
-				if m.buy_upgrade(kind):
-					m.save()
-					_show_mgr_garage()
-					_mgr_flash("Upgraded.", true)
-				else:
-					_mgr_flash("Not enough budget."), 0, not m.can_upgrade(kind))
+	for br in ResearchTree.BRANCHES:
+		var branch: String = br
+		var focus := branch == ResearchTree.focus_branch(r)
+		var card := _card(row, String(ResearchTree.BRANCH_TITLES[branch]) + ("   (team focus)" if focus else ""), 276, Color(t["color"]))
+		card.add_theme_constant_override("separation", 3)
+		for nd in ResearchTree.branch_nodes(branch):
+			var node: Dictionary = nd
+			var id: String = node["id"]
+			var st := ResearchTree.state(r, id)
+			var col := {"done": UiStyle.GREEN, "active": UiStyle.YELLOW, "available": UiStyle.TEXT, "locked": UiStyle.DIM}[st] as Color
+			var mark := {"done": "[x] ", "active": "[>] ", "available": "[ ] ", "locked": "[-] "}[st] as String
+			_label(card, mark + String(node["name"]), 15, col)
+			var info := String(node["blurb"])
+			if st == "locked":
+				info = "needs " + ", ".join(ResearchTree.missing(r, id))
+			elif st == "active":
+				for a2 in r["active"]:
+					if a2["id"] == id:
+						info = "%d race(s) left" % int(a2["left"])
+			var il := _label(card, "      " + info, 12, UiStyle.DIM)
+			il.autowrap_mode = TextServer.AUTOWRAP_OFF
+			if st == "available":
+				var sb := _btn(card, "Research  $%s  (%d race%s)" % [ManagerCareer.fmt(m.research_cost(id)), ResearchTree.rounds(id), "" if ResearchTree.rounds(id) == 1 else "s"], func() -> void:
+					var e := m.start_research(id)
+					if e == "":
+						m.save()
+						_show_mgr_garage()
+					else:
+						_mgr_flash(e))
+				sb.custom_minimum_size.y = 28.0
+				sb.add_theme_font_size_override("font_size", 13)
 	var back := _btn(v, "Back", _show_mgr_hub, 200)
 	_focus(back)
 
@@ -1032,6 +1071,7 @@ func _driver_line(parent: Control, d: Dictionary) -> void:
 	_label(h, "skill %d" % int(float(d["skill"]) * 100.0), 15, UiStyle.TEXT)
 	_label(h, "potential %d" % int(float(d["pot"]) * 100.0), 15, UiStyle.DIM)
 	_label(h, "age %d" % int(d["age"]), 15, UiStyle.DIM)
+	_label(h, "ego %d  teamwork %d" % [int(d.get("ego", 50)), int(d.get("team", 50))], 15, UiStyle.DIM)
 	_label(h, "$%s/yr" % ManagerCareer.fmt(int(d["wage"])), 15, UiStyle.DIM)
 
 
@@ -1072,7 +1112,8 @@ func _show_mgr_drivers() -> void:
 			var s := seat
 			var cur: Dictionary = t["drivers"][s]
 			var cost := m.signing_fee(d) + (m.buyout_cost(cur) if not cur.is_empty() else 0)
-			var sb := _btn(h, "Seat %d  ($%s)" % [seat + 1, ManagerCareer.fmt(cost)], func() -> void:
+			var pc := m.chemistry_if(d, seat)
+			var sb := _btn(h, "Seat %d $%s  chem %d" % [seat + 1, ManagerCareer.fmt(cost), int(pc)], func() -> void:
 				var e := m.sign_driver(idx, s)
 				if e == "":
 					m.save()

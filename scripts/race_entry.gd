@@ -9,6 +9,12 @@ var car: Car
 var ai: AiDriver            # drives AI cars, and any car while it is in the pit sequence
 var is_player := false
 var manual := false         # a human steers this car outside the pit sequence
+var pit_mult := 1.0         # research: pit crew speed (below 1 = faster stops)
+var wear_mult := 1.0        # research: tyre wear multiplier
+var chem := 100.0           # teammate chemistry 0..100 (below 50 the pair fight)
+var team_name := ""
+var fight_cd := 0.0
+var fighting := false
 var tp_team := false        # Team Principal mode: this car belongs to the human principal (pit calls are theirs)
 var box := 0                # pit box / grid slot
 

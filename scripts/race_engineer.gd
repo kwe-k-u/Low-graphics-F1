@@ -60,10 +60,15 @@ func _ready() -> void:
 
 
 func _on_penalty(e: RaceEntry, secs: float, points: int, reason: String) -> void:
-	if not e.is_player:
+	if not (e.is_player or e.tp_team):
 		return
 	var pts := (" and %d licence point%s" % [points, "" if points == 1 else "s"]) if points > 0 else ""
 	say("Stewards: %d second time penalty%s for %s. Keep it clean." % [int(secs), pts, reason], 2)
+
+
+func _on_clash(a: RaceEntry, _b: RaceEntry, text: String) -> void:
+	if a.tp_team:
+		say("%s! Sort it out - this is costing us." % text, 2)
 
 
 func _on_warning(e: RaceEntry, text: String) -> void:
@@ -78,6 +83,7 @@ func start() -> void:
 	if not race.penalty_given.is_connected(_on_penalty):
 		race.penalty_given.connect(_on_penalty)
 		race.steward_warning.connect(_on_warning)
+		race.team_clash.connect(_on_clash)
 	_prev_wet = weather.wetness
 	_recompute_plan()
 

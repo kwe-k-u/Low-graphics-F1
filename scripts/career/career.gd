@@ -555,25 +555,44 @@ func generate_offers() -> void:
 func negotiation_ceiling(offer: Dictionary, years: int) -> int:
 	var pos := player_standing()
 	var leverage := clampf(reputation / 100.0 * 0.6 + rating / 100.0 * 0.3 + (0.15 if pos <= 3 else 0.0), 0.0, 1.0)
-	return int(float(offer["salary"]) * (0.85 + 0.55 * leverage) * (1.04 - 0.03 * years) / 1000.0) * 1000
+	var c := float(offer["salary"]) * (0.85 + 0.55 * leverage) * (1.04 - 0.03 * years)
+	return int(maxf(c, float(offer["salary"]) * 1.03) / 1000.0) * 1000      # there is always a little room
 
 
-## ask: salary per season the player requests. Returns {status: accepted|counter|rejected|withdrawn, salary, message}.
-func negotiate(offer: Dictionary, ask: int, years: int) -> Dictionary:
+## Probability (0..1) that this ask is accepted. The negotiation screen shows it live, and negotiate() rolls against it,
+## so what you see is what you get: 100% at the offered salary, ~55% at the team's limit, falling to 0 just beyond it.
+func acceptance_chance(offer: Dictionary, ask: int, years: int) -> float:
+	if offer["kind"] == "stay" or ask <= int(offer["salary"]):
+		return 1.0
+	var base := float(offer["salary"])
+	var ceiling := float(negotiation_ceiling(offer, years))
+	if float(ask) <= ceiling:
+		return clampf(1.0 - 0.45 * (float(ask) - base) / maxf(ceiling - base, 1.0), 0.55, 1.0)
+	return clampf(0.55 - (float(ask) - ceiling) / ceiling * 5.0, 0.0, 0.55)
+
+
+## ask: salary per season the player requests. `roll` (0..1) is the dice; -1 draws one.
+## Returns {status: accepted|counter|rejected|withdrawn, salary, years, chance, message}.
+func negotiate(offer: Dictionary, ask: int, years: int, roll := -1.0) -> Dictionary:
+	var chance := acceptance_chance(offer, ask, years)
 	if offer["kind"] == "stay":
-		return {"status": "accepted", "salary": offer["salary"], "years": offer["years"], "message": "Business as usual."}
+		return {"status": "accepted", "salary": offer["salary"], "years": offer["years"], "chance": 1.0, "message": "Business as usual."}
 	if ask <= int(offer["salary"]):
-		return {"status": "accepted", "salary": offer["salary"], "years": years, "message": "Deal. We're delighted to have you."}
-	var ceiling := negotiation_ceiling(offer, years)
-	if ask <= ceiling:
-		return {"status": "accepted", "salary": ask, "years": years, "message": "That's a stretch, but you've earned it. Welcome."}
-	if float(ask) <= float(ceiling) * 1.12:
-		return {"status": "counter", "salary": ceiling, "years": years,
-			"message": "We can't go that high. Our best is $%s for %d year(s)." % [fmt_money(ceiling), years]}
+		return {"status": "accepted", "salary": offer["salary"], "years": years, "chance": 1.0, "message": "Deal. We're delighted to have you."}
+	if roll < 0.0:
+		roll = randf()
+	if roll <= chance:
+		return {"status": "accepted", "salary": ask, "years": years, "chance": chance, "message": "That's a stretch, but you've earned it. Welcome."}
+	if chance > 0.0 and roll <= chance + 0.3:
+		var ceiling := negotiation_ceiling(offer, years)
+		var mid := int((int(offer["salary"]) + ask) / 2000.0) * 1000
+		var counter := mini(mid, ceiling)
+		return {"status": "counter", "salary": counter, "years": years, "chance": chance,
+			"message": "We can't go that high. Our offer is $%s for %d year(s)." % [fmt_money(counter), years]}
 	failed_talks[offer["team"]] = int(failed_talks.get(offer["team"], 0)) + 1
 	if int(failed_talks[offer["team"]]) >= 2:
-		return {"status": "withdrawn", "salary": 0, "years": 0, "message": "That's not realistic. We're withdrawing our offer."}
-	return {"status": "rejected", "salary": 0, "years": years, "message": "That's far beyond our budget. Try again."}
+		return {"status": "withdrawn", "salary": 0, "years": 0, "chance": chance, "message": "That's not realistic. We're withdrawing our offer."}
+	return {"status": "rejected", "salary": 0, "years": years, "chance": chance, "message": "No. That's beyond what we can justify. One more try, and we walk."}
 
 
 ## Sign the chosen deal and roll into the next season.

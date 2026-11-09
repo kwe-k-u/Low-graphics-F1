@@ -70,6 +70,10 @@ func _ready() -> void:
 		e.is_player = spec["is_player"]
 		e.manual = e.is_player and not player_ai and not spec.get("ai_controlled", false)
 		e.tp_team = spec.get("tp", false)
+		e.pit_mult = float(spec.get("pit_mult", 1.0))
+		e.wear_mult = float(spec.get("wear_mult", 1.0))
+		e.chem = float(spec.get("chem", 100.0))
+		e.team_name = String(spec.get("team", ""))
 		e.name = spec["name"]
 		e.box = s
 		var idx := (n - 2 * (s + 1)) % n                 # 8 m between grid slots
@@ -148,6 +152,7 @@ func _physics_process(delta: float) -> void:
 	if is_racing():
 		_update_tow()
 		_stewards(delta)
+		_teammate_fights(delta)
 
 	if state == State.RACING and player.finished:
 		_since_player_finish += delta
@@ -159,6 +164,7 @@ func _physics_process(delta: float) -> void:
 
 signal penalty_given(entry: RaceEntry, secs: float, points: int, reason: String)
 signal steward_warning(entry: RaceEntry, text: String)
+signal team_clash(a: RaceEntry, b: RaceEntry, text: String)
 
 const TOW_MIN := 5.0       # m behind the car ahead where the wake starts to help
 const TOW_MAX := 38.0      # m: the zone's far end (where the cue starts)
@@ -194,6 +200,49 @@ func _update_tow() -> void:
 				var s := clampf(1.0 - (ahead - TOW_MIN) / (TOW_MAX - TOW_MIN), 0.15, 1.0) * clampf(1.0 - (lat - 0.8) / 1.6, 0.0, 1.0)
 				e.tow = maxf(e.tow, s)
 		e.car.tow = move_toward(e.car.tow, e.tow, 0.06)
+
+
+const FIGHT_CHEM := 50.0     # teammates below this chemistry fight when they run close
+const FIGHT_RANGE := 14.0    # m
+
+
+## Teammates with poor chemistry race each other: both slow down while they are close, and every so often they touch
+## (both lose speed and the car behind takes a time penalty). The AI cars ghost through each other, so the touch is staged.
+func _teammate_fights(delta: float) -> void:
+	for e in entries:
+		e.fight_cd = maxf(e.fight_cd - delta, 0.0)
+		e.fighting = false
+		if e.ai != null:
+			e.ai.fight = 1.0
+	if state != State.RACING:
+		return
+	for i in entries.size():
+		var a := entries[i]
+		if a.team_name == "" or a.chem >= FIGHT_CHEM or a.finished or a.in_pit_sequence():
+			continue
+		for j in range(i + 1, entries.size()):
+			var b := entries[j]
+			if b.team_name != a.team_name or b.finished or b.in_pit_sequence():
+				continue
+			if a.car.global_position.distance_to(b.car.global_position) > FIGHT_RANGE:
+				continue
+			var sev := clampf((FIGHT_CHEM - a.chem) / FIGHT_CHEM, 0.0, 1.0)
+			a.fighting = true
+			b.fighting = true
+			if a.ai != null and b.ai != null:
+				a.ai.fight = 1.0 - 0.035 * (0.4 + sev)
+				b.ai.fight = a.ai.fight
+			if a.fight_cd <= 0.0 and b.fight_cd <= 0.0 and randf() < (0.08 + 0.3 * sev) * delta:
+				a.fight_cd = 30.0
+				b.fight_cd = 30.0
+				var behind := a if a.total < b.total else b
+				var ahead := b if behind == a else a
+				for x in [a, b]:
+					x.car.linear_velocity *= 0.6
+				add_penalty(behind, 3.0, 0, "colliding with teammate %s" % ahead.name)
+				team_clash.emit(a, b, "%s and %s touched fighting each other" % [a.name, b.name])
+				if verbose:
+					print("[clash] %s and %s touched (chemistry %.0f)" % [a.name, b.name, a.chem])
 
 
 func add_penalty(e: RaceEntry, secs: float, points: int, reason: String) -> void:
@@ -278,6 +327,7 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 			load *= 1.0 + (e.ai.pace - 1.0) * 5.0     # pushing chews tyres, conserving saves them
 		if not on_track:
 			load *= 1.5
+		load *= e.wear_mult
 		e.tyres.update(delta, load, weather.wetness)
 	e.car.grip = e.tyres.grip_multiplier(weather.wetness, weather.grip) * (1.0 if on_track else 0.45) * e.car.grip_mult
 
@@ -342,7 +392,7 @@ func _update_pit(e: RaceEntry, n: int, delta: float) -> void:
 			var speed := maxf(e.car.forward_speed, 0.0)
 			if (d <= 0.8 and speed < 3.0) or d < -2.0:
 				e.pit_state = RaceEntry.Pit.SERVICE
-				e.pit_timer = STOP_TIME + randf_range(0.0, 0.5) + (1.5 if randf() < 0.1 else 0.0)
+				e.pit_timer = (STOP_TIME + randf_range(0.0, 0.5) + (1.5 if randf() < 0.1 else 0.0)) * e.pit_mult
 				e.car.locked = true
 				if verbose:
 					print("[pit] %s stops at %.1fs (lap %d)" % [e.name, race_time, maxi(e.lap_count, 0) + 1])
