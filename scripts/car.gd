@@ -16,9 +16,26 @@ var brake_in := 0.0      # 0..1
 var steer_in := 0.0      # -1 left .. +1 right
 var driver_assists := true     # human-style steering smoothing (the AI steers directly)
 var countersteer := true       # steer into a slide automatically, for every driver
+var yaw_control := true        # human steering = requested cornering force, closed on yaw rate (see _update_steering)
 var traction_control := true
 var stability_assist := 1.0     # 0..1 yaw-stability control (only fights excess rotation = oversteer)
 var abs_enabled := true
+
+# Tunables set by CarSetup (player) or the career spec (everyone). Defaults equal the base constants.
+var assist_level := 2          # 0 raw wheel, 1 smoothed + slip-limited, 2 full yaw control (humans only; the AI never uses these)
+var steer_gain := 1.0
+var brake_front_t := BRAKE_FRONT
+var brake_rear_t := BRAKE_REAR
+var arb_front := ARB_FRONT
+var arb_rear := ARB_REAR
+var downforce_k := DOWNFORCE
+var drag_k := DRAG
+var df_front := 0.42           # share of downforce on the front axle
+var gear_scale := 1.0
+var lsd_scale := 1.0
+var power_mult := 1.0          # career: engine power of this team/series
+var grip_mult := 1.0           # career: tyre/chassis grip of this team/series (applied by RaceManager into `grip`)
+var downforce_mult := 1.0
 
 var grip := 1.0          # tyre/surface multiplier, set by the race controller
 var locked := false      # grid / pit service: brakes held, inputs ignored
@@ -40,6 +57,9 @@ const WHEEL_RADIUS := 0.35
 const WHEEL_INERTIA := 1.8
 const TOP_SPEED := 95.0   # m/s; the AI's planning cap (drag decides the real limit)
 const MAX_STEER := 0.5
+const WHEELBASE := 3.0
+const STEER_TAU := 0.09         # keyboard smoothing time constant (s) at standstill
+const STEER_SLIP_LIMIT := 1.15  # steering never exceeds this x peak slip angle (driver assist)
 
 # ---- suspension (rest compression ~16 mm per corner, ~4 Hz ride frequency)
 const SPRING_FREE := 0.28
@@ -139,6 +159,37 @@ func _ready() -> void:
 ## Basis whose +Z (the car's nose) points along `dir`.
 static func facing(dir: Vector3) -> Basis:
 	return Basis.looking_at(-dir, Vector3.UP)
+
+
+## Career/team spec: power, grip and downforce multipliers (1.0 = the reference F1 car).
+func apply_spec(power: float, grip_m: float, downforce: float) -> void:
+	power_mult = power
+	grip_mult = grip_m
+	downforce_mult = downforce
+	downforce_k = DOWNFORCE * downforce_mult
+
+
+## Player set-up (see CarSetup): brakes, wings, gearing, differential, anti-roll bars, steering and assists.
+func apply_setup(s: CarSetup) -> void:
+	var total := (BRAKE_FRONT + BRAKE_REAR) * s.get_value("brake_power") / 100.0
+	var bias := s.get_value("brake_bias") / 100.0
+	brake_front_t = total * bias
+	brake_rear_t = total * (1.0 - bias)
+	var fw := s.get_value("front_wing")
+	var rw := s.get_value("rear_wing")
+	var w := (fw + rw) * 0.5
+	downforce_k = DOWNFORCE * (0.75 + 0.05 * w) * downforce_mult
+	drag_k = DRAG * (0.70 + 0.06 * w)
+	df_front = clampf(0.42 + 0.025 * (fw - rw), 0.25, 0.60)
+	gear_scale = 1.0 + 0.04 * s.get_value("gearing")
+	lsd_scale = s.get_value("diff") / 50.0
+	arb_front = ARB_FRONT * (0.5 + 0.1 * s.get_value("arb_front"))
+	arb_rear = ARB_REAR * (0.5 + 0.1 * s.get_value("arb_rear"))
+	steer_gain = s.get_value("steer_sens") / 100.0
+	assist_level = int(s.get_value("assist_steer"))
+	traction_control = s.get_value("tc") > 0.5
+	abs_enabled = s.get_value("abs") > 0.5
+	stability_assist = s.get_value("stability") / 100.0
 
 
 ## Zero all motion (used when the car is teleported back onto the track).
@@ -266,16 +317,16 @@ func _physics_process(delta: float) -> void:
 		if _raw[i] > MAX_COMPRESSION:
 			f += BUMPSTOP_K * (_raw[i] - MAX_COMPRESSION)
 		f += (DAMP_BUMP if vc > 0.0 else DAMP_REBOUND) * vc
-		f += (ARB_FRONT if i < 2 else ARB_REAR) * (_raw[i] - _raw[i ^ 1])
+		f += (arb_front if i < 2 else arb_rear) * (_raw[i] - _raw[i ^ 1])
 		_fz[i] = maxf(f, 0.0)
 
 	# 3. Aero.
 	var v := linear_velocity
 	var sp := v.length()
-	var df := DOWNFORCE * sp * sp
-	apply_force(-bas.y * df * 0.42, bas * Vector3(0, -0.2, 1.6))
-	apply_force(-bas.y * df * 0.58, bas * Vector3(0, -0.2, -1.4))
-	apply_central_force(-v * sp * DRAG)
+	var df := downforce_k * sp * sp
+	apply_force(-bas.y * df * df_front, bas * Vector3(0, -0.2, 1.6))
+	apply_force(-bas.y * df * (1.0 - df_front), bas * Vector3(0, -0.2, -1.4))
+	apply_central_force(-v * sp * drag_k)
 
 	# 4. Drivetrain and per-wheel tyre forces.
 	var drive := _drivetrain(dt)
@@ -289,7 +340,7 @@ func _physics_process(delta: float) -> void:
 		var t_drive := 0.0 if front else drive[i - 2]
 		var w_free: float = _omega[i] + dt * t_drive / WHEEL_INERTIA
 
-		var tb := brake_cmd * (BRAKE_FRONT if front else BRAKE_REAR)
+		var tb := brake_cmd * (brake_front_t if front else brake_rear_t)
 		if abs_enabled and not locked:
 			tb *= clampf((_kappa[i] + 0.22) / 0.10, 0.0, 1.0)
 		var dw := dt * tb / WHEEL_INERTIA
@@ -378,15 +429,41 @@ func _stability_control() -> void:
 
 func _update_steering(dt: float) -> void:
 	var v := linear_velocity.length()
-	var target := steer_in
-	if driver_assists:
-		var shaped := signf(steer_in) * pow(absf(steer_in), 1.3)
-		var rate := (5.0 if absf(shaped) > absf(_steer_f) else 8.0) / (1.0 + v * 0.02)
-		_steer_f = move_toward(_steer_f, shaped, rate * dt)
+	var target := clampf(steer_in * steer_gain, -1.2, 1.2) if driver_assists else steer_in
+	var smooth := driver_assists and assist_level >= 1
+	var yawc := smooth and yaw_control and assist_level >= 2
+	if smooth:
+		# Keyboard-friendly: low-pass the key state so quick taps average into a partial, analog steering
+		# value (a held key still reaches full lock in ~0.3 s). Releasing recentres a bit faster.
+		var shaped := signf(target) * pow(absf(target), 1.3)
+		var tau := STEER_TAU * (1.0 + v * 0.012)
+		if absf(shaped) < absf(_steer_f) or signf(shaped) != signf(_steer_f):
+			tau *= 0.6
+		_steer_f += (shaped - _steer_f) * (1.0 - exp(-dt / tau))
 		target = _steer_f
 	else:
 		_steer_f = steer_in
+		target = steer_in
 	var angle := -target * max_steer_angle()
+	if yawc and forward_speed > 6.0:
+		# Steer-by-yaw-rate: the key asks for a share of the cornering force the tyres can give at this speed,
+		# so a tap means the same "amount of turn" at 60 m/s as at 20 m/s, and full lock can never exceed grip.
+		# A feedback term on measured yaw rate also damps wobbles and catches slides.
+		var sp := forward_speed
+		var a_cap := 9.81 * (1.35 + 0.03 * sp) * grip * 0.95
+		var yaw_want := -target * a_cap / sp                           # + = yaw left
+		var yaw := angular_velocity.dot(global_basis.y)
+		var ff := atan(WHEELBASE * yaw_want / sp) * (1.0 + 0.0003 * sp * sp * absf(target))
+		var fb := (3.0 / sp) * (yaw_want - yaw)
+		var w := smoothstep(6.0, 14.0, sp)
+		angle = lerpf(angle, ff + fb, w)
+		angle = clampf(angle, -max_steer_angle(), max_steer_angle())
+	elif smooth and forward_speed > 3.0:
+		# Slip-limited steering: never ask the front tyres for more than ~peak slip angle.
+		var vfx := linear_velocity.dot(global_basis.x) + angular_velocity.dot(global_basis.y) * 1.6
+		var beta_f := atan2(vfx, forward_speed)
+		var lim := ALPHA_PEAK * STEER_SLIP_LIMIT
+		angle = clampf(angle, beta_f - lim, beta_f + lim)
 	if countersteer and forward_speed > 8.0:
 		# Countersteer assist: only in a genuine slide (> ~4 deg body sideslip). Normal cornering at the
 		# limit already carries 2-3 deg of sideslip and must not be fought.
@@ -409,7 +486,7 @@ func _drivetrain(dt: float) -> Vector2:
 			_reverse = true
 
 	var w_rear := (_omega[2] + _omega[3]) * 0.5
-	var ratio: float = REVERSE_RATIO if _reverse else GEAR_RATIOS[gear_index - 1]
+	var ratio: float = (REVERSE_RATIO if _reverse else GEAR_RATIOS[gear_index - 1]) * gear_scale
 	var rpm_wheel := absf(w_rear) * ratio * 9.5493
 	rpm = clampf(maxf(rpm_wheel, IDLE_RPM), IDLE_RPM, MAX_RPM)
 
@@ -422,7 +499,7 @@ func _drivetrain(dt: float) -> Vector2:
 			gear_index -= 1
 			_shift_cd = 0.25
 			_cut_t = 0.05
-		ratio = GEAR_RATIOS[gear_index - 1]
+		ratio = GEAR_RATIOS[gear_index - 1] * gear_scale
 
 	var pedal := 0.0
 	if not locked:
@@ -438,13 +515,13 @@ func _drivetrain(dt: float) -> Vector2:
 	var curve := lerpf(0.72, 1.0, smoothstep(0.0, 0.5, x)) if x < 0.5 else lerpf(1.0, 0.82, (x - 0.5) / 0.5)
 	var t_eng := 0.0
 	if _cut_t <= 0.0 and rpm < MAX_RPM - 50.0:
-		t_eng = ENGINE_TORQUE * curve * pedal * tc
+		t_eng = ENGINE_TORQUE * power_mult * curve * pedal * tc
 	var eng_brake := 0.0
 	if not _reverse:
 		eng_brake = (1.0 - pedal) * ENGINE_BRAKE * (rpm / MAX_RPM) * clampf(w_rear / 8.0, -1.0, 1.0)
 	var t_wheels := (t_eng - eng_brake) * ratio * DRIVE_EFF * (-0.5 if _reverse else 1.0)
 
-	var bias := clampf(LSD_K * (_omega[2] - _omega[3]), -LSD_MAX, LSD_MAX)
+	var bias := clampf(LSD_K * lsd_scale * (_omega[2] - _omega[3]), -LSD_MAX * lsd_scale, LSD_MAX * lsd_scale)
 	return Vector2(t_wheels * 0.5 - bias, t_wheels * 0.5 + bias)
 
 

@@ -11,6 +11,12 @@ var engineer: RaceEngineer
 var line: RacingLine
 var hud: Hud
 var audio: RaceAudio
+var bot: HumanBot
+var pause: PauseMenu
+var setup_menu: SetupMenu
+var career_mode := false
+var _recorded := false
+var bot_limit := 400.0
 
 var selftest := false
 var storm_at := -1.0
@@ -32,6 +38,8 @@ var _shots: Array[Dictionary] = [
 	{"name": "6b_chase_line", "rt": 18.0, "cam": 0},
 	{"name": "7_strategy", "rt": 20.0, "cam": 0, "report": true},
 	{"name": "8_chase_storm", "rt": 23.0, "cam": 0, "storm": true},
+	{"name": "9_pause", "rt": 25.0, "cam": 0, "pause": true},
+	{"name": "10_setup", "rt": 25.5, "cam": 0, "setup": true},
 ]
 var _shot_i := 0
 var _shot_busy := false
@@ -47,9 +55,13 @@ func _ready() -> void:
 			storm_at = a.get_slice("=", 1).to_float()
 		elif a == "--bench":
 			bench = true
+		elif a.begins_with("--bot-limit="):
+			bot_limit = a.get_slice("=", 1).to_float()
 		elif a.begins_with("--quality="):
 			quality = clampi(a.get_slice("=", 1).to_int(), 0, 2)
 	_setup_input()
+	var cfg: Dictionary = Game.pending
+	career_mode = cfg.get("mode", "") == "career"
 
 	track = Track.new()
 	add_child(track)
@@ -57,6 +69,8 @@ func _ready() -> void:
 	weather = WeatherSystem.new()
 	weather.changed.connect(func(_g: float, wet: float) -> void: track.set_wetness(wet))
 	add_child(weather)
+	if int(cfg.get("weather", -1)) >= 0:
+		weather.apply(int(cfg["weather"]))
 	if "--storm" in args:
 		weather.apply(WeatherSystem.Type.STORM)
 
@@ -66,6 +80,9 @@ func _ready() -> void:
 	race.verbose = selftest
 	race.player_ai = selftest
 	race.solo = "--solo" in args
+	race.laps = int(cfg.get("laps", 5))
+	race.grid.assign(cfg.get("grid", []))
+	race.setup = Game.setup
 	race.debug_ai = "--ai-debug" in args
 	add_child(race)
 	weather.follow = race.player.car
@@ -98,8 +115,40 @@ func _ready() -> void:
 		audio.setup(race, rig, weather, engineer, track)
 		if "--mute" in args:
 			audio.toggle_mute()
+	hud.overview.title = String(cfg.get("venue", "Academy Ring")).to_upper()
+	hud.results.career = career_mode
+	pause = PauseMenu.new()
+	add_child(pause)
+	pause.configure(not career_mode)
+	pause.resumed.connect(func() -> void: pass)
+	pause.setup_requested.connect(func() -> void: setup_menu.show_menu(Game.setup))
+	pause.restart_requested.connect(func() -> void: get_tree().paused = false; get_tree().reload_current_scene())
+	pause.quit_requested.connect(Game.to_menu)
+	setup_menu = SetupMenu.new()
+	add_child(setup_menu)
+	setup_menu.changed.connect(func() -> void: race.player.car.apply_setup(Game.setup))
+	setup_menu.closed.connect(func() -> void: if pause.open_from_setup: pause.show_menu())
 	engineer.start()
 	_apply_quality(quality)
+	if "--bot" in args:   # keyboard-style test driver (see human_bot.gd)
+		bot = HumanBot.new()
+		bot.car = race.player.car
+		bot.track = track
+		bot.line = line
+		bot.entry = race.player
+		bot.debug = "--ai-debug" in args
+		for a in args:
+			if a.begins_with("--bot-debug="):
+				bot.debug = true
+				bot.debug_from = a.get_slice("=", 1).get_slice(",", 0).to_float()
+				bot.debug_to = a.get_slice("=", 1).get_slice(",", 1).to_float()
+			if a.begins_with("--bot-gain="):
+				bot.tap_gain = a.get_slice("=", 1).to_float()
+			if a.begins_with("--bot-reaction="):
+				bot.reaction = a.get_slice("=", 1).to_float()
+		bot.analog_steer = "--bot-analog-steer" in args
+		bot.analog_pedals = "--bot-analog-pedals" in args
+		add_child(bot)
 	if bench:
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		Engine.max_fps = 0
@@ -119,7 +168,7 @@ func _setup_input() -> void:
 		"steer_left": [KEY_A, KEY_LEFT], "steer_right": [KEY_D, KEY_RIGHT],
 		"camera": [KEY_C], "weather": [KEY_E], "reset": [KEY_R], "restart": [KEY_ENTER, KEY_KP_ENTER],
 		"pit": [KEY_P], "tyre_next": [KEY_T], "strategy": [KEY_G], "help": [KEY_H], "mute": [KEY_M],
-		"quality": [KEY_F2], "line": [KEY_L],
+		"quality": [KEY_F2], "line": [KEY_L], "setup": [KEY_TAB], "bias_down": [KEY_BRACKETLEFT], "bias_up": [KEY_BRACKETRIGHT],
 		"tyre_0": [KEY_1], "tyre_1": [KEY_2], "tyre_2": [KEY_3], "tyre_3": [KEY_4],
 	}
 	for action: String in keys:
@@ -162,7 +211,18 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("reset"):
 		race.reset_to_track(race.player)
 	elif event.is_action_pressed("restart"):
-		get_tree().reload_current_scene()
+		if career_mode:
+			if _recorded:
+				Game.to_menu()
+		else:
+			get_tree().reload_current_scene()
+	elif event.is_action_pressed("setup"):
+		pause.open_from_setup = false
+		setup_menu.show_menu(Game.setup)
+	elif event.is_action_pressed("bias_down") or event.is_action_pressed("bias_up"):
+		Game.setup.adjust("brake_bias", -1 if event.is_action_pressed("bias_down") else 1)
+		race.player.car.apply_setup(Game.setup)
+		hud.toast("Brake bias %.1f%% front" % Game.setup.get_value("brake_bias"))
 	elif event.is_action_pressed("pit"):
 		race.toggle_pit(race.player)
 	elif event.is_action_pressed("tyre_next"):
@@ -181,7 +241,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_apply_quality((quality + 1) % 3)
 		hud.toast("Graphics: %s" % ["LOW", "MEDIUM", "HIGH"][quality])
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
-		get_tree().quit()
+		pause.open_from_setup = true
+		pause.show_menu()
 	else:
 		for c in TyreState.DATA.size():
 			if event.is_action_pressed("tyre_%d" % c):
@@ -191,7 +252,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _physics_process(_delta: float) -> void:
 	var car := race.player.car
-	if race.player.manual and race.player.pit_state == RaceEntry.Pit.NONE:
+	if bot == null and race.player.manual and race.player.pit_state == RaceEntry.Pit.NONE:
 		car.driver_assists = true
 		car.throttle_in = Input.get_action_strength("throttle")
 		car.brake_in = Input.get_action_strength("brake")
@@ -201,6 +262,21 @@ func _physics_process(_delta: float) -> void:
 		storm_at = -1.0
 		weather.apply(WeatherSystem.Type.STORM)
 		print("[weather] storm at %.0fs" % race.race_time)
+	if career_mode and not _recorded and race.state == RaceManager.State.FINISHED:
+		_recorded = true
+		var order: Array[Dictionary] = []
+		for e in race.order:
+			order.append({"name": e.name, "finished": e.finished, "is_player": e.is_player})
+		Game.record_career_race(order)
+		hud.results.summary = Game.last_result
+		if selftest:
+			var c := Game.career
+			print("[career] recorded: %s | money $%s rep %.1f rating %.2f | round now %d | standings P%d" % [Game.last_result, Career.fmt_money(c.money), c.reputation, c.rating, c.round_idx, c.player_standing()])
+	if bot != null and (race.player.finished or race.race_time > bot_limit):
+		print("[bot] position P%d  laps %d  best %.2fs  offtrack %.1fs  spins %d  resets %d  finished %s" % [
+			race.player.position, maxi(race.player.lap_count, 0), race.player.best_lap, bot.offtrack_s, bot.spins,
+			race.player.resets, race.player.finished])
+		get_tree().quit()
 	if selftest and shots_dir == "" and (race.state == RaceManager.State.FINISHED or race.race_time > 400.0):
 		get_tree().quit()
 
@@ -235,12 +311,20 @@ func _take_shot(sh: Dictionary) -> void:
 		weather.apply(WeatherSystem.Type.STORM)
 	if sh.get("report", false):
 		engineer.request_report()
+	if sh.get("pause", false):
+		pause.show_menu()
+	if sh.get("setup", false):
+		setup_menu.show_menu(Game.setup)
 	for i in 10:  # let the camera settle / rain fall / panels redraw
 		await get_tree().process_frame
 	var img := get_viewport().get_texture().get_image()
 	DirAccess.make_dir_recursive_absolute(shots_dir)
 	img.save_png("%s/%s.png" % [shots_dir, sh["name"]])
 	print("[shot] ", sh["name"])
+	if sh.get("pause", false):
+		pause.hide_menu()
+	if sh.get("setup", false):
+		setup_menu.close_menu()
 	_shot_i += 1
 	_shot_busy = false
 	if _shot_i >= _shots.size():

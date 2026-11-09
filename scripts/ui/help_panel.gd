@@ -27,9 +27,9 @@ func _draw() -> void:
 	UiStyle.panel(self, Rect2(0, 0, W, H), Color(0.04, 0.05, 0.07, 0.94), 12, Color(0.3, 0.33, 0.4), 1)
 	UiStyle.text(self, "CONTROLS", Vector2(20, 30), 18)
 	var left := [["W / S", "Throttle / brake (reverse at a stop)"], ["A / D", "Steer"], ["C", "Change camera"],
-		["E", "Cycle weather"], ["R", "Reset to track"], ["L", "Racing line on / off"], ["Enter", "Restart race"]]
+		["E", "Cycle weather"], ["R", "Reset to track"], ["L", "Racing line"], ["H / M / F2", "Help / mute / graphics"]]
 	var right := [["P", "Request pit stop"], ["1-4 / T", "Choose tyres (grid = start set)"], ["G", "Ask engineer: strategy"],
-		["M", "Mute / unmute"], ["F2", "Graphics quality"], ["H", "Show / hide this"]]
+		["[ / ]", "Brake bias back / forward"], ["Tab", "Car setup"], ["Esc", "Pause menu"]]
 	for i in left.size():
 		UiStyle.text(self, left[i][0], Vector2(20, 64 + i * 26), 14, UiStyle.YELLOW)
 		UiStyle.text(self, left[i][1], Vector2(96, 64 + i * 26), 13, UiStyle.TEXT)

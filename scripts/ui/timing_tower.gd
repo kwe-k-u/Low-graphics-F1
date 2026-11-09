@@ -24,9 +24,9 @@ func _draw() -> void:
 	if race == null:
 		return
 	var p := race.player
-	var lap := clampi(maxi(p.lap_count, 0) + 1, 1, RaceManager.LAPS)
+	var lap := clampi(maxi(p.lap_count, 0) + 1, 1, race.laps)
 	UiStyle.panel(self, Rect2(0, 0, W, HEAD_H), UiStyle.ACCENT, 6)
-	UiStyle.text(self, "LAP %d / %d" % [lap, RaceManager.LAPS], Vector2(12, 23), 17)
+	UiStyle.text(self, "LAP %d / %d" % [lap, race.laps], Vector2(12, 23), 17)
 	var status := weather.weather_name().to_upper()
 	match race.state:
 		RaceManager.State.GRID:

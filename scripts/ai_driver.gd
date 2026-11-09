@@ -95,7 +95,7 @@ func _race_drive(delta: float, approaching_pit: bool) -> void:
 	# Cornering speed from the car's real grip: v^2 * kappa = mu * g * (1 + downforce / weight).
 	var wet_margin := 1.0 - 0.3 * race.weather.wetness          # slides are harder to catch in the wet
 	var mu := Car.MU0 * car.grip * skill * GRIP_FRACTION * wet_margin
-	var aero := mu * Car.DOWNFORCE / Car.MASS
+	var aero := mu * car.downforce_k / Car.MASS
 	var target_speed := Car.TOP_SPEED
 	for j in LOOKAHEAD_SAMPLES:
 		var kappa := maxf(track.curvature[(idx + j) % n], 0.0005)

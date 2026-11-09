@@ -27,6 +27,11 @@ func _ready() -> void:
 	_place(Vector3(-700, 0.7, 700), Vector3(0, 0, -1))
 	car.driver_assists = false
 	car.locked = false
+	var setup := CarSetup.new()               # e.g. `-- brake_bias=60 rear_wing=9 gearing=3`
+	for a in OS.get_cmdline_user_args():
+		if "=" in a:
+			setup.set_value(a.get_slice("=", 0), a.get_slice("=", 1).to_float())
+	car.apply_setup(setup)
 
 
 func _place(pos: Vector3, dir: Vector3, speed := 0.0) -> void:

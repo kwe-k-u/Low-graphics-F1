@@ -110,9 +110,9 @@ func _watch_laps(p: RaceEntry) -> void:
 		tag = " Personal best."
 	var gaps := _neighbour_gaps(p)
 	say("Lap %d done: %s.%s You're P%d. %s" % [lap, Hud.fmt_time(p.last_lap), tag, p.position, gaps], 0)
-	if lap == RaceManager.LAPS - 1:
+	if lap == race.laps - 1:
 		say("Final lap. Bring it home.", 1)
-	elif lap == int(ceil(RaceManager.LAPS / 2.0)) and not p.mandatory_done() and not p.pit_request and weather.wetness < 0.3:
+	elif lap == int(ceil(race.laps / 2.0)) and not p.mandatory_done() and not p.pit_request and weather.wetness < 0.3:
 		say("Reminder: you must use a second compound or take +%ds. %s" % [int(RaceManager.MANDATORY_PENALTY), _plan_sentence()], 1)
 
 
@@ -238,8 +238,8 @@ func _avg_lap_time(p: RaceEntry) -> float:
 ## Works out what we want to do about tyres and stores it in `plan`.
 func _recompute_plan() -> void:
 	var p := race.player
-	var lap_now := clampi(maxi(p.lap_count, 0) + 1, 1, RaceManager.LAPS)
-	var laps_left := RaceManager.LAPS - maxi(p.lap_count, 0)
+	var lap_now := clampi(maxi(p.lap_count, 0) + 1, 1, race.laps)
+	var laps_left := race.laps - maxi(p.lap_count, 0)
 	var cur := p.tyres.compound
 	var wet := weather.wetness
 	var next: int = p.next_compound
@@ -263,11 +263,11 @@ func _recompute_plan() -> void:
 		note = "Stay on the wets."
 	elif not p.mandatory_done():
 		next = TyreState.Compound.SOFT if laps_left <= 2 else (TyreState.Compound.HARD if cur != TyreState.Compound.HARD else TyreState.Compound.MEDIUM)
-		pit_lap = clampi(lap_now + int(floor(minf(to_cliff, 8.0))), lap_now, maxi(RaceManager.LAPS - 1, lap_now))
+		pit_lap = clampi(lap_now + int(floor(minf(to_cliff, 8.0))), lap_now, maxi(race.laps - 1, lap_now))
 		note = "Mandatory second compound: pit around lap %d for %s." % [pit_lap, TyreState.compound_name(next)]
 	elif p.tyres.wear + wear_rate * laps_left > 0.88 and wear_rate > 0.001:
 		next = TyreState.Compound.SOFT if laps_left <= 2 else TyreState.Compound.MEDIUM
-		pit_lap = clampi(lap_now + int(floor(minf(to_cliff, 8.0))), lap_now, maxi(RaceManager.LAPS - 1, lap_now))
+		pit_lap = clampi(lap_now + int(floor(minf(to_cliff, 8.0))), lap_now, maxi(race.laps - 1, lap_now))
 		note = "Tyres won't make the flag: pit around lap %d." % pit_lap
 	else:
 		note = "Rules satisfied and the tyres will last: no more stops."
@@ -286,8 +286,8 @@ func strategy_lines() -> Array[String]:
 	_recompute_plan()
 	var p := race.player
 	var lines: Array[String] = []
-	var lap_now := clampi(maxi(p.lap_count, 0) + 1, 1, RaceManager.LAPS)
-	lines.append("Lap %d of %d   |   P%d   |   %s" % [lap_now, RaceManager.LAPS, p.position, weather.weather_name()])
+	var lap_now := clampi(maxi(p.lap_count, 0) + 1, 1, race.laps)
+	lines.append("Lap %d of %d   |   P%d   |   %s" % [lap_now, race.laps, p.position, weather.weather_name()])
 	lines.append("Tyres: %s, %d%% worn, %s.   Next set: %s" % [
 		TyreState.compound_name(p.tyres.compound), int(p.tyres.wear * 100.0), p.tyres.temp_label(),
 		TyreState.compound_name(p.next_compound)])

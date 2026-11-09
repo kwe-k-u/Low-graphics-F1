@@ -58,7 +58,8 @@ static func wear_color(w: float) -> Color:
 
 
 static func code_for(name: String) -> String:
-	return name.substr(0, 3).to_upper()
+	var parts := name.split(" ")
+	return parts[parts.size() - 1].substr(0, 3).to_upper()
 
 
 static func fmt_time(t: float) -> String:

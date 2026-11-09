@@ -4,7 +4,6 @@ extends Node
 
 enum State { GRID, COUNTDOWN, RACING, FINISHED }
 
-const LAPS := 5
 const GRID_SIZE := 8
 const PLAYER_SLOT := 4      # 0 = pole (P5 start)
 const GRID_WAIT := 3.0
@@ -19,6 +18,9 @@ const COLORS: Array[Color] = [
 
 var track: Track
 var weather: WeatherSystem
+var laps := 5
+var grid: Array[Dictionary] = []   # in grid order; empty = the default field
+var setup: CarSetup                # the human's set-up (applied to their car)
 var verbose := false        # print race events (used by the headless self-test)
 var player_ai := false      # let the AI drive the player's car (self-test)
 var debug_ai := false       # print the player-AI's telemetry (--ai-debug)
@@ -37,20 +39,34 @@ var _hold := 1.0
 var _since_player_finish := 0.0
 
 
+func _default_grid() -> Array[Dictionary]:
+	var g: Array[Dictionary] = []
+	for s in GRID_SIZE:
+		g.append({"name": DRIVERS[s], "color": COLORS[s], "is_player": s == PLAYER_SLOT, "team": "",
+			"ai_skill": 1.0 if s == PLAYER_SLOT else clampf(0.97 - s * 0.012 + randf_range(-0.01, 0.01), 0.8, 1.0),
+			"power": 1.0, "grip": 1.0, "downforce": 1.0})
+	return g
+
+
 func _ready() -> void:
 	var n := track.samples.size()
-	for s in GRID_SIZE:
-		if solo and s != PLAYER_SLOT:
+	var specs := grid if not grid.is_empty() else _default_grid()
+	for s in specs.size():
+		var spec: Dictionary = specs[s]
+		if solo and not spec["is_player"]:
 			continue
 		var e := RaceEntry.new()
-		e.is_player = s == PLAYER_SLOT
+		e.is_player = spec["is_player"]
 		e.manual = e.is_player and not player_ai
-		e.name = DRIVERS[s]
+		e.name = spec["name"]
 		e.box = s
 		var idx := (n - 2 * (s + 1)) % n                 # 8 m between grid slots
 		var lat := -3.0 if s % 2 == 0 else 3.0
 		var car := Car.new()
-		car.body_color = COLORS[s]
+		car.body_color = spec["color"]
+		car.apply_spec(spec["power"], spec["grip"], spec["downforce"])
+		if e.is_player and setup != null:
+			car.apply_setup(setup)
 		car.locked = true
 		car.ai_ghosting = not e.is_player
 		car.transform = Transform3D(
@@ -68,14 +84,14 @@ func _ready() -> void:
 		e.ai_pit_wear = randf_range(0.45, 0.75)
 		e.ai_wet_threshold = randf_range(0.35, 0.7)
 		e.ai_reaction = randf_range(2.0, 25.0)
-		track.add_pit_box(s, COLORS[s])
+		track.add_pit_box(s, spec["color"])
 
 		var ai := AiDriver.new()
 		ai.car = car
 		ai.track = track
 		ai.entry = e
 		ai.race = self
-		ai.skill = 1.0 if e.is_player else clampf(0.97 - s * 0.012 + randf_range(-0.01, 0.01), 0.8, 1.0)
+		ai.skill = spec["ai_skill"]
 		ai.lane = randf_range(-2.5, 2.5)
 		e.ai = ai
 		add_child(ai)
@@ -158,12 +174,12 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 		if not on_track:
 			load *= 1.5
 		e.tyres.update(delta, load, weather.wetness)
-	e.car.grip = e.tyres.grip_multiplier(weather.wetness, weather.grip) * (1.0 if on_track else 0.45)
+	e.car.grip = e.tyres.grip_multiplier(weather.wetness, weather.grip) * (1.0 if on_track else 0.45) * e.car.grip_mult
 
-	var laps := floori(float(e.total) / n)
-	if racing and laps > e.lap_count:
-		e.lap_count = laps
-		if laps == 0:
+	var crossed := floori(float(e.total) / n)
+	if racing and crossed > e.lap_count:
+		e.lap_count = crossed
+		if crossed == 0:
 			e.lap_start = race_time             # crossed the line for the first time
 		else:
 			e.last_lap = race_time - e.lap_start
@@ -172,8 +188,8 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 				e.best_lap = e.last_lap
 			if verbose:
 				print("[lap] %-9s lap %d  %.2fs  %s %.0f%%" % [
-					e.name, laps, e.last_lap, TyreState.compound_letter(e.tyres.compound), e.tyres.wear * 100.0])
-			if laps >= LAPS and not e.finished:
+					e.name, crossed, e.last_lap, TyreState.compound_letter(e.tyres.compound), e.tyres.wear * 100.0])
+			if crossed >= laps and not e.finished:
 				e.finished = true
 				e.finish_time = race_time
 				e.penalty = 0.0 if e.mandatory_done() else MANDATORY_PENALTY
@@ -258,7 +274,7 @@ func _ai_pit_decision(e: RaceEntry, delta: float) -> void:
 		return
 	var wet := weather.wetness
 	var cur := e.tyres.compound
-	var laps_left := LAPS - maxi(e.lap_count, 0)
+	var laps_left := laps - maxi(e.lap_count, 0)
 	var want_wets := wet >= e.ai_wet_threshold and cur != TyreState.Compound.WET
 	var want_slicks := wet < 0.2 and cur == TyreState.Compound.WET
 	if want_wets or want_slicks:
@@ -354,7 +370,7 @@ func is_racing() -> bool:
 
 
 func _print_results() -> void:
-	print("=== RESULTS (%d laps) ===" % LAPS)
+	print("=== RESULTS (%d laps) ===" % laps)
 	for e in order:
 		var used := ""
 		for c in e.compounds_used:

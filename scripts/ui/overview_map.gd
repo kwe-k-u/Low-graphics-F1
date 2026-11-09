@@ -8,6 +8,7 @@ const H := 150.0
 var race: RaceManager
 var track: Track
 var rig: CameraRig
+var title := "ACADEMY RING"
 
 var _bounds := Rect2()
 var _scale := 1.0
@@ -52,7 +53,7 @@ func _draw() -> void:
 		_prepare()
 	UiStyle.panel(self, Rect2(0, 0, W, H), UiStyle.BG, 10)
 	UiStyle.text(self, "CIRCUIT", Vector2(10, 17), 11, UiStyle.DIM)
-	UiStyle.text(self, "ACADEMY RING", Vector2(W - 10, 17), 11, UiStyle.DIM, HORIZONTAL_ALIGNMENT_RIGHT, 100)
+	UiStyle.text(self, title, Vector2(W - 10, 17), 11, UiStyle.DIM, HORIZONTAL_ALIGNMENT_RIGHT, 100)
 	draw_polyline(_outline, Color(0.62, 0.65, 0.72), 4.0, true)
 	draw_polyline(_outline, Color(0.12, 0.13, 0.16), 2.0, true)
 	# numbered corners as small ticks

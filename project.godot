@@ -3,8 +3,12 @@ config_version=5
 [application]
 
 config/name="Apex Academy"
-run/main_scene="res://main.tscn"
+run/main_scene="res://menu.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
+
+[autoload]
+
+Game="*res://scripts/game_state.gd"
 
 [display]
 

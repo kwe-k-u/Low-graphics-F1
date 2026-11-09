@@ -125,7 +125,7 @@ func _compute_profile(grip_scale: float) -> void:
 		smooth[i] = (kappa[(i - 1 + n) % n] + kappa[i] * 2.0 + kappa[(i + 1) % n]) * 0.25
 
 	var mu := Car.MU0 * GRIP_USED * grip_scale
-	var aero := mu * Car.DOWNFORCE / Car.MASS
+	var aero := mu * (race.player.car.downforce_k if race != null else Car.DOWNFORCE) / Car.MASS
 	speeds.resize(n)
 	var limit := PackedFloat32Array()
 	limit.resize(n)

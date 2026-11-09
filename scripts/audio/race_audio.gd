@@ -81,9 +81,10 @@ func setup(r: RaceManager, c: CameraRig, w: WeatherSystem, e: RaceEngineer, t: T
 	engineer.radio.connect(_on_radio)
 	race.player.car.body_entered.connect(_on_hit)
 	# Safety net: a limiter on the master bus so many engines can never clip, and start silent.
-	var limiter := AudioEffectHardLimiter.new()
-	limiter.ceiling_db = -2.0
-	AudioServer.add_bus_effect(0, limiter)
+	if AudioServer.get_bus_effect_count(0) == 0:        # once per run, not once per race scene
+		var limiter := AudioEffectHardLimiter.new()
+		limiter.ceiling_db = -2.0
+		AudioServer.add_bus_effect(0, limiter)
 	AudioServer.set_bus_volume_db(0, -60.0)
 
 

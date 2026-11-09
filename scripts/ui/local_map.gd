@@ -163,7 +163,7 @@ func _advised_for(c: Dictionary) -> int:
 ## A comfortable (not maximum) speed for a corner of this radius in current grip.
 func _advised_kmh(radius: float) -> int:
 	var mu := Car.MU0 * 0.78 * race.player.car.grip
-	var denom := 1.0 / radius - mu * Car.DOWNFORCE / Car.MASS
+	var denom := 1.0 / radius - mu * race.player.car.downforce_k / Car.MASS
 	var v := Car.TOP_SPEED if denom <= 0.00001 else sqrt(mu * 9.81 / denom)
 	return int(round(minf(v, Car.TOP_SPEED) * 3.6 / 5.0) * 5.0)
 

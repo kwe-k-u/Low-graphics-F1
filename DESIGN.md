@@ -16,6 +16,8 @@ inside one career that climbs the ladder from the academy (F3) to the top.
 | 2 | AI opponents following the track spline, race start, grid, positions | **done** (8-car grid, start lights, 3 laps, live standings, results) |
 | 3 | Tyres (compounds, wear, temperature) + pit stops | **done** (damage still to do) |
 | 3b | Realistic handling, F1-style HUD, audio, race engineer, turn map | **done** |
+| 3c | Keyboard-friendly steering, car setup (brake bias etc.), pause menu | **done** |
+| 5a | Career mode v1: F3 -> F2 -> F1, seasons, points, money, reputation, contract offers + negotiation, save/load | **done** |
 | 4 | More circuits (track `Resource`s), qualifying / race weekend flow | |
 | 5 | Career: series ladder, points, contract offers and negotiation UI | |
 | 6 | Team Principal mode: pit wall UI, strategy, radio orders, car upgrades | |
@@ -65,9 +67,30 @@ or the weather changes, and the map's "advised km/h" comes from the same profile
 - Audio: engine loops once had RMS 0.6 (near-square waves) and nine of them on the grid clipped. `tools/audio_metrics.gd` prints rms/peak/hf share;
   the mix now fades in, hushes the grid, and has a master limiter.
 
+## Steering feel and set-up (milestone 3c)
+- "Difficult to turn" was real: a keyboard-style test driver (`--bot`: digital taps, 120 ms reaction) could not finish a lap. Cause: one key
+  press swung the wheels ~0.2 rad, which at 30-60 m/s is a violent yaw rate, so small corrections fishtailed the car.
+- Fix (`Car._update_steering`, assist level "Full"): the key requests a **share of the cornering force** the tyres can give at the current speed
+  (yaw-rate command, `a_cap/v`), the car closes the loop on measured yaw rate (this also damps wobbles and catches slides), keys are low-passed
+  so taps average into analog steering, and input is slip-limited. The bot now drives 5 clean laps (0 spins, 0.0 s off track), also in a storm and in traffic.
+  Assist levels: Off (raw wheel) / Normal (smoothing + slip limit) / Full. A very slow-reacting bot (>0.2 s) still runs wide into T1 - that is a late
+  turn-in, not a car problem.
+- Car set-up (`CarSetup`, Tab or pause menu, saved to user://setup.cfg): brake bias and pressure, front/rear wing (downforce vs drag), gearing,
+  differential, front/rear anti-roll bars, steering sensitivity, TC, ABS, stability. [ and ] change brake bias live. Measured: low wings 359 km/h / 3.0 g
+  vs high wings 321 km/h / 3.4 g at 65 m/s.
+
+## Career mode (milestone 5a)
+`Game` (autoload) holds the set-up, the career and the pending race config; `menu.tscn` is the main scene.
+- `Career` (pure logic, `tools/career_sim.gd` plays whole seasons headless): three series (F3 3 laps/4 rounds, F2 4/5, F1 5/6) with eight teams each and
+  slower/grippier-limited cars lower down; grid by pace; F1-style points; prize money + salary per race; reputation and rating move with results vs.
+  expectation; simulator training; season end -> contract offers (stay/renew, transfers, promotion to the next series gated by reputation/standing) ->
+  negotiation (salary + length, team ceiling depends on reputation/rating/standing, counter-offers, offers withdrawn after repeated lowballing,
+  buy-out when leaving a running contract) -> next season. Saves to user://career.json.
+- All venues currently use the Academy Ring layout (names differ); more circuits are the next milestone. Team Principal mode is still to come.
+
 ## Dev tools
 `godot --path . -- <flags>`: `--selftest` (all-AI race then quit), `--solo`, `--storm`, `--storm-at=<s>`, `--shots=<dir>` (screenshot tour),
-`--quality=0..2`, `--bench`, `--mute`, `--ai-debug`. Headless handling rig: `godot --headless --path . tools/handling_test.tscn`.
+`--quality=0..2`, `--bench`, `--mute`, `--ai-debug`, `--bot` (+`--bot-reaction=<s> --bot-gain=<rad> --bot-analog-steer --bot-analog-pedals --bot-debug=<from>,<to> --bot-limit=<s>`), `--career-test` (race one career round), `--menu-shots=<dir>`. Headless handling rig: `godot --headless --path . tools/handling_test.tscn`.
 Add `--fixed-fps 120` to run headless races faster than real time. `tools/track_dump.gd` lists corners; `tools/audio_time.gd` times the sound bank.
 
 ## Architecture notes

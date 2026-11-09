@@ -1,0 +1,542 @@
+extends Control
+## Main menu and career screens: main menu, quick race, new career, career hub, season summary,
+## contract offers and negotiation. Built with real Controls so mouse, keyboard and gamepad all navigate.
+
+const WEATHER_NAMES: Array[String] = ["Clear", "Overcast", "Rain", "Storm"]
+
+var _content := Control.new()
+var _setup_menu: SetupMenu
+var _summary_seen := false
+var _toast := Label.new()
+var _toast_until := 0.0
+
+
+func _ready() -> void:
+	theme = UiTheme.get_theme()
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	var bg := ColorRect.new()
+	bg.color = Color(0.025, 0.03, 0.045)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(bg)
+	var stripe := ColorRect.new()                         # a red racing stripe
+	stripe.color = Color(0.7, 0.07, 0.09, 0.9)
+	stripe.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	stripe.custom_minimum_size = Vector2(10, 0)
+	add_child(stripe)
+	_content.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(_content)
+	_toast.add_theme_font_size_override("font_size", 20)
+	_toast.add_theme_color_override("font_color", UiStyle.YELLOW)
+	_toast.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_toast.position = Vector2(400, 14)
+	_toast.visible = false
+	add_child(_toast)
+	_setup_menu = SetupMenu.new()
+	add_child(_setup_menu)
+	# Test hooks start a race directly (the project's main scene is this menu).
+	var args := OS.get_cmdline_user_args()
+	if "--career-test" in args:
+		Game.career = Career.new_game("Test Driver", Career.starting_offers()[0])
+		Game.in_career_flow = true
+		Game.start_career_race.call_deferred()
+		return
+	for a in args:
+		if a in ["--selftest", "--bot", "--solo", "--storm", "--bench", "--ai-debug"] or a.begins_with("--shots=") or a.begins_with("--storm-at="):
+			Game.start_quick_race.call_deferred(-1, 5)
+			return
+	if Game.in_career_flow and Game.career != null:
+		_route_career()
+	else:
+		_show_main()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--menu-shots="):
+			_demo_shots(a.get_slice("=", 1))
+
+
+func _process(_delta: float) -> void:
+	if _toast.visible and Time.get_ticks_msec() / 1000.0 > _toast_until:
+		_toast.visible = false
+
+
+func _say(text: String) -> void:
+	_toast.text = text
+	_toast.visible = true
+	_toast_until = Time.get_ticks_msec() / 1000.0 + 3.0
+
+
+# ---------------------------------------------------------------- building blocks
+
+func _clear() -> void:
+	for c in _content.get_children():
+		_content.remove_child(c)
+		c.queue_free()
+
+
+## A screen: margins + vertical box with a big title (and optional subtitle). Returns the body container.
+func _screen(title: String, subtitle := "") -> VBoxContainer:
+	_clear()
+	var m := MarginContainer.new()
+	m.set_anchors_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, 22 if side in ["top", "bottom"] else (48 if side == "left" else 36))
+	_content.add_child(m)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 12)
+	m.add_child(v)
+	var t := _label(v, title, 40, UiStyle.TEXT)
+	t.add_theme_constant_override("outline_size", 0)
+	if subtitle != "":
+		_label(v, subtitle, 17, UiStyle.DIM)
+	return v
+
+
+func _label(parent: Control, text: String, size := 18, color := UiStyle.TEXT) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	parent.add_child(l)
+	return l
+
+
+func _btn(parent: Control, text: String, cb: Callable, min_w := 0.0, disabled := false) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(min_w, 44)
+	b.disabled = disabled
+	b.pressed.connect(cb)
+	parent.add_child(b)
+	return b
+
+
+func _card(parent: Control, title: String, min_w := 0.0, accent := UiStyle.ACCENT) -> VBoxContainer:
+	var p := PanelContainer.new()
+	p.custom_minimum_size = Vector2(min_w, 0)
+	parent.add_child(p)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 7)
+	p.add_child(v)
+	if title != "":
+		_label(v, title, 13, accent)
+	return v
+
+
+func _row(parent: Control, left: String, right: String, rcol := UiStyle.TEXT) -> HBoxContainer:
+	var h := HBoxContainer.new()
+	parent.add_child(h)
+	var l := _label(h, left, 15, UiStyle.DIM)
+	l.custom_minimum_size = Vector2(96, 0)
+	_label(h, right, 15, rcol)
+	return h
+
+
+func _color_chip(parent: Control, col: String, h := 22.0) -> ColorRect:
+	var c := ColorRect.new()
+	c.color = Color(col)
+	c.custom_minimum_size = Vector2(6, h)
+	parent.add_child(c)
+	return c
+
+
+func _standings(parent: Control, rows: Array[Dictionary]) -> void:
+	for i in rows.size():
+		var r: Dictionary = rows[i]
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 8)
+		parent.add_child(h)
+		var pos := _label(h, str(i + 1), 16, UiStyle.DIM)
+		pos.custom_minimum_size = Vector2(22, 0)
+		_color_chip(h, r["color"])
+		var n := _label(h, String(r["name"]), 16, UiStyle.YELLOW if r["is_player"] else UiStyle.TEXT)
+		n.custom_minimum_size = Vector2(190, 0)
+		var p := _label(h, "%d pts" % int(r["points"]), 16, UiStyle.TEXT)
+		p.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+
+
+func _focus(b: Control) -> void:
+	b.call_deferred("grab_focus")
+
+
+# ---------------------------------------------------------------- main menu / quick race
+
+func _show_main() -> void:
+	Game.in_career_flow = false
+	var v := _screen("APEX ACADEMY", "Rise from the academy to the top step of the podium.")
+	v.add_theme_constant_override("separation", 10)
+	var sp := Control.new()
+	sp.custom_minimum_size = Vector2(0, 40)
+	v.add_child(sp)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
+	col.custom_minimum_size = Vector2(520, 0)
+	v.add_child(col)
+	var first: Button = null
+	if Career.has_save():
+		var c := Career.load_saved()
+		var label := "Continue career" if c == null else "Continue career  -  %s, season %d, %s round %d/%d" % [
+			c.driver_name, c.season, c.series()["short"], mini(c.round_idx + 1, int(c.series()["rounds"])), c.series()["rounds"]]
+		first = _btn(col, label, func() -> void:
+			var loaded := Career.load_saved()
+			if loaded == null:
+				_say("That save could not be read.")
+				return
+			Game.career = loaded
+			Game.in_career_flow = true
+			_summary_seen = false
+			_route_career())
+	var nb := _btn(col, "New career", _show_new_career)
+	_btn(col, "Quick race", _show_quick)
+	_btn(col, "Car setup", func() -> void: _setup_menu.show_menu(Game.setup))
+	_btn(col, "Quit", func() -> void: get_tree().quit())
+	_focus(first if first != null else nb)
+	var sp2 := Control.new()
+	sp2.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_child(sp2)
+	_label(v, "Drive with W/S and A/D (or a gamepad).  Esc pauses, Tab opens the car setup, H shows every control.", 14, UiStyle.DIM)
+
+
+func _show_quick() -> void:
+	var v := _screen("QUICK RACE", "One race at the Academy Ring with your own set-up.")
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 12)
+	col.custom_minimum_size = Vector2(460, 0)
+	v.add_child(col)
+	_label(col, "Weather", 15, UiStyle.DIM)
+	var weather := OptionButton.new()
+	for n in ["Random", "Clear", "Overcast", "Rain", "Storm"]:
+		weather.add_item(n)
+	weather.custom_minimum_size = Vector2(0, 42)
+	col.add_child(weather)
+	_label(col, "Race length", 15, UiStyle.DIM)
+	var laps := OptionButton.new()
+	for n in ["3 laps", "5 laps", "8 laps"]:
+		laps.add_item(n)
+	laps.select(1)
+	laps.custom_minimum_size = Vector2(0, 42)
+	col.add_child(laps)
+	var go := _btn(col, "Start race", func() -> void:
+		var w := weather.selected - 1                       # -1 random -> pick below
+		if w < 0:
+			w = [0, 0, 1, 2, 3][randi() % 5]
+		Game.start_quick_race(w, [3, 5, 8][laps.selected]))
+	_btn(col, "Car setup", func() -> void: _setup_menu.show_menu(Game.setup))
+	_btn(col, "Back", _show_main)
+	_focus(go)
+
+
+# ---------------------------------------------------------------- new career
+
+func _show_new_career() -> void:
+	var v := _screen("NEW CAREER", "Three Formula 3 academy teams want a rookie. Pick the one you'll start with.")
+	_label(v, "Driver name", 15, UiStyle.DIM)
+	var name_edit := LineEdit.new()
+	name_edit.text = "Rookie Driver"
+	name_edit.max_length = 22
+	name_edit.custom_minimum_size = Vector2(360, 44)
+	v.add_child(name_edit)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	v.add_child(row)
+	var first: Button = null
+	for o in Career.starting_offers():
+		var offer: Dictionary = o
+		var card := _card(row, "F3 ACADEMY TEAM", 300, Color(offer["color"]))
+		var t := _label(card, String(offer["team"]), 24)
+		t.add_theme_color_override("font_color", Color(offer["color"]).lightened(0.35))
+		_row(card, "Car", "")
+		card.add_child(UiTheme.make_bar(0.35 + float(offer["qn"]) * 0.65, Color(offer["color"]).lightened(0.2), 240))
+		_row(card, "Salary", "$%s / season" % Career.fmt_money(offer["salary"]))
+		_row(card, "Contract", "%d seasons" % offer["years"])
+		_row(card, "Role", String(offer["role"]))
+		_row(card, "Objective", String(offer["objective"]))
+		var b := _btn(card, "Sign with %s" % offer["team"], func() -> void:
+			Game.career = Career.new_game(name_edit.text, offer)
+			Game.career.save()
+			Game.in_career_flow = true
+			_summary_seen = false
+			_show_hub(), 0.0)
+		if first == null:
+			first = b
+	_btn(v, "Back", _show_main, 160)
+	_focus(first)
+
+
+# ---------------------------------------------------------------- career routing + hub
+
+func _route_career() -> void:
+	var c := Game.career
+	if c.phase == "offers":
+		if _summary_seen:
+			_show_offers()
+		else:
+			_show_season_summary()
+	else:
+		_show_hub()
+
+
+func _show_hub() -> void:
+	var c := Game.career
+	var s := c.series()
+	var v := _screen("%s  -  SEASON %d" % [String(s["name"]).to_upper(), c.season],
+		"%s  |  %s  |  Round %d of %d" % [c.driver_name, c.contract["team"], c.round_idx + 1, s["rounds"]])
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 16)
+	v.add_child(cols)
+
+	# --- driver card
+	var d := _card(cols, "DRIVER", 330)
+	_label(d, c.driver_name, 26)
+	_label(d, "%s  -  %s" % [c.contract["team"], c.contract["role"]], 15, UiStyle.DIM)
+	_row(d, "Rating", "%.1f" % c.rating)
+	d.add_child(UiTheme.make_bar((c.rating - 30.0) / 68.0, UiStyle.GREEN, 280))
+	_row(d, "Reputation", "%.0f / 100" % c.reputation)
+	d.add_child(UiTheme.make_bar(c.reputation / 100.0, UiStyle.PURPLE, 280))
+	_row(d, "Money", "$%s" % Career.fmt_money(c.money), UiStyle.YELLOW)
+	_row(d, "Contract", "$%s / season, %d yr left" % [Career.fmt_money(c.contract["salary"]), c.contract["years_left"]])
+	if not c.history.is_empty():
+		_label(d, "CAREER SO FAR", 13, UiStyle.ACCENT)
+		for h in c.history.slice(maxi(c.history.size() - 3, 0)):
+			_label(d, "S%d %s: P%d (%d pts)" % [h["season"], h["series"], h["pos"], h["points"]], 14, UiStyle.DIM)
+
+	# --- next race
+	var mid := VBoxContainer.new()
+	mid.add_theme_constant_override("separation", 12)
+	cols.add_child(mid)
+	var r := _card(mid, "NEXT RACE  -  ROUND %d / %d" % [c.round_idx + 1, s["rounds"]], 420)
+	_label(r, c.venue(), 28)
+	_label(r, "%s  |  %d laps" % [s["name"], s["laps"]], 15, UiStyle.DIM)
+	_row(r, "Forecast", WEATHER_NAMES[c.weather_for_round()])
+	_row(r, "Expected", "P%d on pace" % c.expected_position())
+	_row(r, "Championship", "P%d, %d pts" % [c.player_standing(), c.points.get(c.driver_name, 0)])
+	var go := _btn(mid, "RACE WEEKEND", func() -> void:
+		Game.start_career_race(), 0.0)
+	go.custom_minimum_size = Vector2(0, 56)
+	_btn(mid, "Car setup  (brakes, wings, gearing...)", func() -> void: _setup_menu.show_menu(Game.setup))
+	var tr := _btn(mid, "Simulator training  -  $%s  (+rating)" % Career.fmt_money(c.training_cost()), func() -> void:
+		if c.train():
+			c.save()
+			_say("Training complete: rating %.1f" % c.rating)
+			_show_hub()
+		else:
+			_say("Not available (already trained this round, or not enough money)."), 0.0, not c.can_train())
+	tr.tooltip_text = "One session per round."
+	_btn(mid, "Main menu", _show_main)
+	_focus(go)
+
+	# --- standings
+	var st := _card(cols, "CHAMPIONSHIP", 330)
+	_standings(st, c.standings_table())
+
+	# --- news
+	var n := _card(v, "NEWS", 0.0)
+	for line in c.news.slice(0, 3):
+		_label(n, line, 14, UiStyle.DIM)
+
+
+# ---------------------------------------------------------------- season summary, offers, negotiation
+
+func _show_season_summary() -> void:
+	var c := Game.career
+	var h: Dictionary = c.history[c.history.size() - 1]
+	var v := _screen("SEASON %d COMPLETE" % h["season"], "%s  |  %s" % [SeriesData.series(c.series_idx)["name"], h["team"]])
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 16)
+	v.add_child(cols)
+	var res := _card(cols, "YOUR SEASON", 420)
+	_label(res, "Finished P%d" % h["pos"], 34, UiStyle.YELLOW if h["pos"] <= 3 else UiStyle.TEXT)
+	_label(res, "%d points   |   champion: %s" % [h["points"], h["champion"]], 15, UiStyle.DIM)
+	for r in c.results:
+		_label(res, "%s  -  P%d  (+%d)" % [r["venue"], r["pos"], r["pts"]], 15)
+	_row(res, "Reputation", "%.0f / 100" % c.reputation)
+	_row(res, "Money", "$%s" % Career.fmt_money(c.money), UiStyle.YELLOW)
+	var st := _card(cols, "FINAL STANDINGS", 340)
+	_standings(st, c.standings_table())
+	var b := _btn(v, "See contract offers", func() -> void:
+		_summary_seen = true
+		_show_offers(), 280)
+	_focus(b)
+
+
+func _show_offers() -> void:
+	var c := Game.career
+	var v := _screen("CONTRACT OFFERS", "Season %d is done. Where do you race next?   Reputation %.0f  |  Money $%s" % [
+		c.season, c.reputation, Career.fmt_money(c.money)])
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	v.add_child(row)
+	var first: Button = null
+	for o in c.offers:
+		var offer: Dictionary = o
+		var kind: String = offer["kind"]
+		var tag: String = {"stay": "STAY", "renew": "RENEWAL", "move": "TRANSFER", "promotion": "PROMOTION"}.get(kind, "OFFER")
+		var card := _card(row, "%s  -  %s" % [tag, SeriesData.series(offer["series_idx"])["short"]], 224, Color(offer["color"]))
+		var t := _label(card, String(offer["team"]), 21)
+		t.add_theme_color_override("font_color", Color(offer["color"]).lightened(0.35))
+		_label(card, "Car competitiveness", 13, UiStyle.DIM)
+		card.add_child(UiTheme.make_bar(0.3 + float(offer["qn"]) * 0.7, Color(offer["color"]).lightened(0.2), 190))
+		_row(card, "Salary", "$%s/yr" % Career.fmt_money(offer["salary"]))
+		_row(card, "Length", "%d season(s)" % offer["years"])
+		_row(card, "Role", String(offer["role"]))
+		var obj := _label(card, String(offer["objective"]), 14, UiStyle.DIM)
+		obj.autowrap_mode = TextServer.AUTOWRAP_WORD
+		obj.custom_minimum_size = Vector2(190, 0)
+		var moving: bool = offer["team"] != c.contract["team"]
+		var buyout := c.buyout_cost() if moving else 0
+		if buyout > 0:
+			_row(card, "Buy-out", "$%s" % Career.fmt_money(buyout), UiStyle.RED if c.money < buyout else UiStyle.TEXT)
+		if kind == "stay":
+			var b := _btn(card, "Stay with the team", func() -> void: _sign(offer, int(offer["salary"]), int(offer["years"])))
+			if first == null:
+				first = b
+		else:
+			var nb := _btn(card, "Negotiate", func() -> void: _show_negotiation(offer))
+			if first == null:
+				first = nb
+			_btn(card, "Accept as offered", func() -> void: _sign(offer, int(offer["salary"]), int(offer["years"])),
+				0.0, moving and c.money < buyout)
+	_focus(first)
+
+
+func _sign(offer: Dictionary, salary: int, years: int) -> void:
+	var c := Game.career
+	if c.sign(offer, salary, years):
+		c.save()
+		_summary_seen = false
+		_say("Signed with %s." % offer["team"])
+		_show_hub()
+	else:
+		_say("You can't afford the buy-out for that move.")
+
+
+func _show_negotiation(offer: Dictionary) -> void:
+	var c := Game.career
+	var v := _screen("NEGOTIATION  -  %s" % String(offer["team"]).to_upper(),
+		"Ask for more money or a different length. Push too far and they walk away.")
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 16)
+	v.add_child(cols)
+	var info := _card(cols, "THEIR OFFER", 340, Color(offer["color"]))
+	_label(info, String(offer["team"]), 24).add_theme_color_override("font_color", Color(offer["color"]).lightened(0.35))
+	_row(info, "Series", String(SeriesData.series(offer["series_idx"])["name"]))
+	_row(info, "Salary", "$%s / season" % Career.fmt_money(offer["salary"]))
+	_row(info, "Length", "%d season(s)" % offer["years"])
+	_row(info, "Role", String(offer["role"]))
+	var moving: bool = offer["team"] != c.contract["team"]
+	if moving and c.buyout_cost() > 0:
+		_row(info, "Buy-out", "$%s" % Career.fmt_money(c.buyout_cost()))
+
+	var ctl := _card(cols, "YOUR COUNTER", 520)
+	var base: int = int(offer["salary"])
+	_label(ctl, "Salary per season", 15, UiStyle.DIM)
+	var ask_label := _label(ctl, "", 24, UiStyle.YELLOW)
+	var slider := HSlider.new()
+	slider.min_value = base * 0.8
+	slider.max_value = base * 1.6
+	slider.step = maxf(1000.0, base * 0.01)
+	slider.value = base
+	slider.custom_minimum_size = Vector2(440, 28)
+	ctl.add_child(slider)
+	_label(ctl, "Contract length", 15, UiStyle.DIM)
+	var years := OptionButton.new()
+	for n in ["1 season", "2 seasons", "3 seasons"]:
+		years.add_item(n)
+	years.select(clampi(int(offer["years"]) - 1, 0, 2))
+	years.custom_minimum_size = Vector2(0, 42)
+	ctl.add_child(years)
+	var msg := _label(ctl, "", 16, UiStyle.TEXT)
+	msg.autowrap_mode = TextServer.AUTOWRAP_WORD
+	msg.custom_minimum_size = Vector2(440, 48)
+	var buttons := VBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 8)
+	ctl.add_child(buttons)
+
+	var update_label := func() -> void:
+		ask_label.text = "$%s   (%+d%% vs offer)" % [Career.fmt_money(int(slider.value)), int(round((slider.value / base - 1.0) * 100.0))]
+	slider.value_changed.connect(func(_v: float) -> void: update_label.call())
+	update_label.call()
+
+	var show_buttons: Callable
+	show_buttons = func(result: Dictionary) -> void:
+		for b in buttons.get_children():
+			buttons.remove_child(b)
+			b.queue_free()
+		var status := String(result.get("status", ""))
+		if status == "accepted":
+			_btn(buttons, "Sign for $%s x %d season(s)" % [Career.fmt_money(int(result["salary"])), int(result["years"])],
+				func() -> void: _sign(offer, int(result["salary"]), int(result["years"])))
+		elif status == "counter":
+			_btn(buttons, "Accept their counter: $%s" % Career.fmt_money(int(result["salary"])),
+				func() -> void: _sign(offer, int(result["salary"]), int(result["years"])))
+		elif status == "withdrawn":
+			c.offers.erase(offer)
+			c.save()
+			_btn(buttons, "Back to offers", _show_offers)
+			return
+		var propose := _btn(buttons, "Propose", func() -> void:
+			var r := c.negotiate(offer, int(slider.value), years.selected + 1)
+			msg.text = String(r["message"])
+			msg.add_theme_color_override("font_color", {"accepted": UiStyle.GREEN, "counter": UiStyle.YELLOW}.get(r["status"], UiStyle.RED))
+			show_buttons.call(r))
+		_btn(buttons, "Back to offers", _show_offers)
+		propose.call_deferred("grab_focus")
+	show_buttons.call({})
+
+
+# ---------------------------------------------------------------- input
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel") and not _setup_menu.open:
+		if Game.in_career_flow and Game.career != null and Game.career.phase == "hub":
+			_show_main()
+
+
+# ---------------------------------------------------------------- screenshot tour (--menu-shots=<dir>)
+
+func _snap(dir: String, name: String) -> void:
+	for i in 8:
+		await get_tree().process_frame
+	DirAccess.make_dir_recursive_absolute(dir)
+	get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, name])
+	print("[shot] ", name)
+
+
+func _fake_race(c: Career, rng: RandomNumberGenerator) -> void:
+	var scored: Array[Dictionary] = []
+	for sp in c.grid_specs():
+		scored.append({"name": sp["name"], "finished": true, "is_player": sp["is_player"],
+			"perf": float(sp["power"]) * 40.0 + float(sp["grip"]) * 40.0 + float(sp["ai_skill"]) * 60.0 + rng.randf_range(-6.0, 6.0) + (8.0 if sp["is_player"] else 0.0)})
+	scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["perf"] > b["perf"])
+	c.record_race(scored)
+
+
+func _demo_shots(dir: String) -> void:
+	await _snap(dir, "m1_main")
+	_show_quick()
+	await _snap(dir, "m2_quick")
+	_show_new_career()
+	await _snap(dir, "m3_new_career")
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	var c := Career.new_game("Alex Mercer", Career.starting_offers()[0])
+	Game.career = c
+	Game.in_career_flow = true
+	_fake_race(c, rng)
+	_fake_race(c, rng)
+	_show_hub()
+	await _snap(dir, "m4_hub")
+	_fake_race(c, rng)
+	_fake_race(c, rng)
+	c.reputation = 55.0
+	c.generate_offers()
+	_show_season_summary()
+	await _snap(dir, "m5_season_summary")
+	_show_offers()
+	await _snap(dir, "m6_offers")
+	var target: Dictionary = c.offers[c.offers.size() - 1]
+	_show_negotiation(target)
+	await _snap(dir, "m7_negotiation")
+	_setup_menu.show_menu(Game.setup)
+	_setup_menu.selected = 0
+	await _snap(dir, "m8_setup")
+	get_tree().quit()
