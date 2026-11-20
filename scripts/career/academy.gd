@@ -13,6 +13,60 @@ const DEV: Array[float] = [1.55, 1.42, 1.30, 1.20, 1.12]               # develop
 const STIPEND: Array[int] = [5000, 4000, 3200, 2500, 2000]            # per race, paid to academy drivers
 const DEMAND: Array[float] = [74.0, 66.0, 58.0, 50.0, 44.0]           # impression score a scout needs to see
 const TIER_REP: Array[float] = [78.0, 60.0, 44.0, 30.0, 16.0]         # reputation at which this academy's scouts are most likely to come
+const PRESTIGE: Array[float] = [90.0, 78.0, 66.0, 55.0, 45.0]         # standing of the programme, 0..100 (better scouts judge potential more tightly)
+const JUNIORS: Array[int] = [5, 4, 4, 3, 2]                           # other drivers already in the programme (competition for its seats)
+
+
+static func prestige_label(p: float) -> String:
+	if p >= 85.0:
+		return "Elite"
+	if p >= 72.0:
+		return "Top tier"
+	if p >= 60.0:
+		return "Respected"
+	if p >= 48.0:
+		return "Developing"
+	return "Modest"
+
+
+## The programme's ladder of feeder seats: its F3 team, its F2 team and the F1 team itself.
+static func pathway(i: int) -> Array[String]:
+	i = clampi(i, 0, 4)
+	return [String(SeriesData.TEAMS[0][i][0]), String(SeriesData.TEAMS[1][i][0]), String(SeriesData.TEAMS[2][i][0])]
+
+
+## What an academy tells you when it makes an offer: how it rates your potential, where it would place you, how many
+## juniors you'd compete with for its seats. `true_pot` 0..100 is the driver's hidden ceiling; `series_idx` -1 = still karting.
+## Deterministic from `seed`, so the same offer always reads the same.
+static func outlook(i: int, true_pot: float, series_idx: int, seed: int) -> Dictionary:
+	i = clampi(i, 0, 4)
+	var r := RandomNumberGenerator.new()
+	r.seed = seed * 13 + i * 7907
+	var pres := PRESTIGE[i]
+	var spread := lerpf(12.0, 4.0, clampf((pres - 40.0) / 50.0, 0.0, 1.0))      # elite scouts are surer of themselves
+	var centre := clampf(true_pot + r.randfn(0.0, spread * 0.45), 40.0, 99.0)
+	var verdict := "A solid single-seater driver"
+	if centre >= 90.0:
+		verdict = "Future Formula 1 race winner"
+	elif centre >= 83.0:
+		verdict = "Formula 1 material"
+	elif centre >= 76.0:
+		verdict = "Should reach Formula 2"
+	var juniors := JUNIORS[i] + r.randi_range(-1, 1)
+	var ahead := clampi(int(round(float(juniors) * clampf((92.0 - centre) / 30.0, 0.0, 1.0))), 0, juniors)
+	var path := pathway(i)
+	var seat := ""
+	match series_idx:
+		-1:
+			seat = "An F3 seat with %s when you turn sixteen" % path[0]
+		0:
+			seat = "A seat with %s (F2) when you step up" % path[1]
+		1:
+			seat = "Reserve driver for %s, then a race seat when one opens" % path[2]
+		_:
+			seat = "A race seat at %s" % path[2]
+	return {"prestige": pres, "label": prestige_label(pres), "pot_lo": int(clampf(centre - spread, 30.0, 99.0)), "pot_hi": int(clampf(centre + spread, 30.0, 99.0)),
+		"verdict": verdict, "juniors": juniors, "ahead": ahead, "seat": seat, "path": path}
 
 
 static func list() -> Array[Dictionary]:
@@ -20,7 +74,7 @@ static func list() -> Array[Dictionary]:
 	for i in 5:
 		var t: Array = SeriesData.TEAMS[2][i]
 		out.append({"idx": i, "team": t[0], "color": t[1], "name": "%s Junior Programme" % String(t[0]).split(" ")[0], "dev": DEV[i], "stipend": STIPEND[i],
-			"demand": DEMAND[i], "tier_rep": TIER_REP[i]})
+			"demand": DEMAND[i], "tier_rep": TIER_REP[i], "prestige": PRESTIGE[i]})
 	return out
 
 

@@ -43,12 +43,12 @@ func _draw() -> void:
 	draw_arc(Vector2(130, 36), 17.0, 0.0, TAU, 28, Color(0, 0, 0, 0.5), 2.0)
 	UiStyle.text(self, TyreState.compound_letter(t.compound), Vector2(130, 43), 20, Color(0.05, 0.05, 0.08), HORIZONTAL_ALIGNMENT_CENTER, 34)
 	UiStyle.text(self, TyreState.compound_name(t.compound).to_upper(), Vector2(158, 33), 15)
-	var temp_col := UiStyle.GREEN
-	if t.temp_label() == "cold":
-		temp_col = UiStyle.BLUE
-	elif t.temp_label() == "hot":
-		temp_col = UiStyle.RED
-	UiStyle.text(self, t.temp_label().to_upper(), Vector2(158, 51), 12, temp_col)
+	# axle temperatures (front / rear) and the brakes
+	UiStyle.text(self, "F %d°" % TyreState.celsius(t.temp_f), Vector2(158, 53), 12, _temp_col(t.temp_f))
+	UiStyle.text(self, "R %d°" % TyreState.celsius(t.temp_r), Vector2(200, 53), 12, _temp_col(t.temp_r))
+	var bt := p.brake_temp
+	var bcol := UiStyle.RED if bt > RaceManager.BRAKE_FADE_AT else (UiStyle.YELLOW if bt > 800.0 else (UiStyle.BLUE if bt < 350.0 else UiStyle.GREEN))
+	UiStyle.text(self, "BRAKES %d°%s" % [int(bt), "  FADE" if bt > RaceManager.BRAKE_FADE_AT else ""], Vector2(158, 69), 11, bcol)
 
 	UiStyle.text(self, "%d%%" % int(t.wear * 100.0), Vector2(124, 100), 40, wc)
 	UiStyle.text(self, "WEAR", Vector2(126, 114), 11, UiStyle.DIM)
@@ -75,3 +75,11 @@ func _draw() -> void:
 		plan_text = "No stop planned"
 	UiStyle.text(self, plan_text, Vector2(12, H - 12), 13, UiStyle.YELLOW if p.pit_request else UiStyle.TEXT)
 	UiStyle.text(self, "[P] pit  [1-4] tyre", Vector2(W - 10, H - 12), 11, UiStyle.DIM, HORIZONTAL_ALIGNMENT_RIGHT, 120)
+
+
+func _temp_col(t: float) -> Color:
+	if t < 0.5:
+		return UiStyle.BLUE
+	if t > 0.85:
+		return UiStyle.RED
+	return UiStyle.GREEN

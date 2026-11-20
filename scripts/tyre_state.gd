@@ -15,12 +15,21 @@ const DATA := {
 var compound: int
 var wear := 0.0
 var wear_scale := 1.0           # long races wear tyres more slowly per lap so strategies stay sensible
-var temp := 0.5
+var temp := 0.5                 # 0..1, the average of the two axles (what the grip uses)
+var temp_f := 0.5               # front axle: heats under braking and turn-in
+var temp_r := 0.5               # rear axle: heats under traction
 
 
 func _init(c: int = Compound.MEDIUM, start_temp := 0.5) -> void:
 	compound = c
 	temp = start_temp
+	temp_f = start_temp
+	temp_r = start_temp
+
+
+## 0..1 temperature to degrees C on the display (the working window 0.5..0.85 is about 85..112 C).
+static func celsius(t: float) -> int:
+	return int(round(46.0 + t * 77.0))
 
 
 func is_wet_tyre() -> bool:
@@ -40,11 +49,15 @@ static func compound_color(c: int) -> Color:
 
 
 ## `load` ~0.2 (coasting) .. 1.6 (flat out through a corner).
-func update(delta: float, load: float, wetness: float) -> void:
+## `front_share` 0..1: how much of the work the front axle does (braking and steering push it up, traction down).
+func update(delta: float, load: float, wetness: float, front_share := 0.5) -> void:
 	var d: Dictionary = DATA[compound]
 	var wrong := is_wet_tyre() and wetness < 0.3        # wet tyres on a dry track
 	var target := clampf(0.2 + 0.45 * load + float(d["heat"]) + (0.3 if wrong else 0.0), 0.0, 1.0)
-	temp += (target - temp) * minf(delta / 8.0, 1.0)
+	var k := minf(delta / 8.0, 1.0)
+	temp_f += (clampf(target + (front_share - 0.5) * 0.35, 0.0, 1.0) - temp_f) * k
+	temp_r += (clampf(target - (front_share - 0.5) * 0.35, 0.0, 1.0) - temp_r) * k
+	temp = (temp_f + temp_r) * 0.5
 
 	var rate := load / float(d["life"]) * wear_scale
 	if wrong:

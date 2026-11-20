@@ -26,8 +26,8 @@ var curv_signed: PackedFloat32Array # + = right-hand turn
 # Off-track surfaces. Gravel and sand traps sit on the outside of the tighter corners; everywhere else beyond the kerb is grass.
 enum Surface { TRACK, KERB, GRASS, GRAVEL, SAND }
 const SURF_NAMES: Array[String] = ["track", "kerb", "grass", "gravel", "sand"]
-const SURF_GRIP: Array[float] = [1.0, 0.96, 0.5, 0.30, 0.20]       # share of the tyres' grip the surface leaves
-const SURF_DRAG: Array[float] = [0.0, 0.0, 0.18, 0.75, 1.5]        # per second: how hard the surface slows the car
+const SURF_GRIP: Array[float] = [1.0, 0.96, 0.55, 0.45, 0.35]      # share of the tyres' grip the surface leaves
+const SURF_DRAG: Array[float] = [0.0, 0.0, 0.18, 0.6, 1.1]     # per second: how hard the surface slows the car
 const SURF_WEAR: Array[float] = [1.0, 1.1, 1.4, 1.9, 2.4]          # tyre load multiplier
 var trap_kind := PackedInt32Array()      # per sample: 0 none, 1 gravel, 2 sand
 var trap_side := PackedInt32Array()      # which side of the road (+1 right, -1 left)

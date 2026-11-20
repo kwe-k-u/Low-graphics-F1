@@ -42,10 +42,14 @@ var grip_mult := 1.0           # career: tyre/chassis grip of this team/series (
 var downforce_mult := 1.0
 
 var tow := 0.0           # 0..1 slipstream strength (set by the race controller): cuts drag
+var drs := 0.0           # 0..1 rear-wing flap open (F1/F2 DRS zones): less drag, a little less rear downforce
+var boost := 0.0         # 0..1 push-to-pass (F3): extra engine power while it lasts
+var brake_fade := 1.0    # < 1 when the brakes overheat (set by the race controller)
 var grip := 1.0          # tyre/surface multiplier, set by the race controller
 var locked := false      # grid / pit service: brakes held, inputs ignored
 var body_color := Color(0.85, 0.05, 0.05)
-var ai_ghosting := false # set before adding to the tree: AI cars don't collide with each other
+var ai_car := false     # set before adding to the tree: an AI-driven car (no contact sounds)
+var _ghost := false
 
 # ---- read-only state
 var forward_speed := 0.0  # m/s along the car's nose (+Z is forward)
@@ -135,16 +139,15 @@ func _ready() -> void:
 	center_of_mass = Vector3(0, -0.3, -0.05)
 	inertia = Vector3(1100, 1100, 450)   # pitch, yaw, roll
 	can_sleep = false
-	# Layers: 1 = track/ground, 2 = the human's car, 4 = AI cars. AI cars ghost through each other
-	# (keeps the field flowing through tight corners and the pit lane) but still collide with the player.
-	collision_layer = 4 if ai_ghosting else 2
-	collision_mask = 1 | (2 if ai_ghosting else 4)
+	# Layers: 1 = track/ground, 2 = the human's car, 4 = AI cars, 8 = ghosts. Every racing car collides with every
+	# other; cars in the pit lane, finished, retired or just reset are ghosts (see set_ghost).
+	_apply_layers()
 	# Godot's default 0.1/s damping (combined with the project default) would eat ~6 m/s^2 at 60 m/s.
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	linear_damp = 0.0
 	angular_damp = 0.05
-	if not ai_ghosting:
+	if not ai_car:
 		contact_monitor = true      # the human's car reports contacts so audio can play a thump
 		max_contacts_reported = 4
 	var pm := PhysicsMaterial.new()
@@ -257,6 +260,22 @@ func _mat(c: Color, rough := 0.7) -> StandardMaterial3D:
 
 # ------------------------------------------------------------------ physics
 
+## Ghost cars touch only the track: used in the pit lane, after the flag, when out of the race and just after a reset.
+func set_ghost(on: bool) -> void:
+	if on != _ghost:
+		_ghost = on
+		_apply_layers()
+
+
+func _apply_layers() -> void:
+	if _ghost:
+		collision_layer = 8
+		collision_mask = 1
+	else:
+		collision_layer = 4 if ai_car else 2
+		collision_mask = 1 | 2 | 4 if ai_car else 1 | 4
+
+
 func _physics_process(delta: float) -> void:
 	var dt := delta
 	var bas := global_basis
@@ -298,10 +317,10 @@ func _physics_process(delta: float) -> void:
 	var sp := v.length()
 	var df := downforce_k * sp * sp * (1.0 - 0.35 * dmg_floor)
 	apply_force(-bas.y * df * df_front * (1.0 - 0.55 * dmg_fw), bas * Vector3(0, -0.2, 1.6))
-	apply_force(-bas.y * df * (1.0 - df_front) * (1.0 - 0.55 * dmg_rw), bas * Vector3(0, -0.2, -1.4))
+	apply_force(-bas.y * df * (1.0 - df_front) * (1.0 - 0.55 * dmg_rw) * (1.0 - 0.18 * drs), bas * Vector3(0, -0.2, -1.4))
 	if dmg_susp != 0.0:
 		apply_torque(Vector3.UP * dmg_susp * 450.0 * minf(sp, 60.0) / 60.0)         # bent suspension: the car pulls to one side
-	apply_central_force(-v * sp * drag_k * (1.0 - 0.32 * tow))
+	apply_central_force(-v * sp * drag_k * (1.0 - 0.32 * tow) * (1.0 - 0.22 * drs))
 
 	# 4. Drivetrain and per-wheel tyre forces.
 	var drive := _drivetrain(dt)
@@ -315,7 +334,7 @@ func _physics_process(delta: float) -> void:
 		var t_drive := 0.0 if front else drive[i - 2]
 		var w_free: float = _omega[i] + dt * t_drive / WHEEL_INERTIA
 
-		var tb := brake_cmd * (brake_front_t if front else brake_rear_t)
+		var tb := brake_cmd * (brake_front_t if front else brake_rear_t) * (1.0 if locked else brake_fade)
 		if abs_enabled and not locked:
 			tb *= clampf((_kappa[i] + 0.22) / 0.10, 0.0, 1.0)
 		var dw := dt * tb / WHEEL_INERTIA
@@ -490,7 +509,7 @@ func _drivetrain(dt: float) -> Vector2:
 	var curve := lerpf(0.72, 1.0, smoothstep(0.0, 0.5, x)) if x < 0.5 else lerpf(1.0, 0.82, (x - 0.5) / 0.5)
 	var t_eng := 0.0
 	if _cut_t <= 0.0 and rpm < MAX_RPM - 50.0:
-		t_eng = ENGINE_TORQUE * power_mult * curve * pedal * tc
+		t_eng = ENGINE_TORQUE * power_mult * (1.0 + 0.10 * boost) * curve * pedal * tc
 	var eng_brake := 0.0
 	if not _reverse:
 		eng_brake = (1.0 - pedal) * ENGINE_BRAKE * (rpm / MAX_RPM) * clampf(w_rear / 8.0, -1.0, 1.0)

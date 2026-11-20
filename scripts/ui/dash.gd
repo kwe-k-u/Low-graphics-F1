@@ -52,7 +52,7 @@ func _draw() -> void:
 			warn = "PIT STOP  %.1f" % maxf(p.pit_timer, 0.0)
 		_:
 			if p.surface >= Track.Surface.GRASS and race.is_racing():
-				warn = ["", "", "OFF TRACK  -  GRASS", "GRAVEL TRAP  -  NO GRIP", "SAND TRAP  -  STUCK"][p.surface]
+				warn = ["", "", "OFF TRACK  -  GRASS", "GRAVEL TRAP  -  LOW GRIP", "SAND TRAP  -  STUCK"][p.surface]
 				warn_col = UiStyle.RED
 			elif not (track.lateral_distance(car.global_position, p.last_idx) < Track.WIDTH * 0.5 + 0.5) and race.is_racing():
 				warn = "TRACK LIMITS"
@@ -84,6 +84,21 @@ func _draw() -> void:
 		var gw := UiStyle.text_size(gtxt, 14).x + 22.0
 		UiStyle.panel(self, Rect2(10.0, 0, gw, 22), Color(0.04, 0.12, 0.16, 0.92), 5, gcol, 1)
 		UiStyle.text(self, gtxt, Vector2(10.0 + gw * 0.5, 17), 14, gcol, HORIZONTAL_ALIGNMENT_CENTER)
+
+	# --- overtaking aid (top right of the panel): DRS state, or push-to-pass uses
+	var aid := ""
+	var aid_col := UiStyle.DIM
+	if race.overtake_mode == "drs":
+		aid = "DRS OPEN" if p.drs_open else ("DRS ARMED" if p.drs_zone >= 0 else "DRS")
+		aid_col = UiStyle.GREEN if p.drs_open else (UiStyle.YELLOW if p.drs_zone >= 0 else UiStyle.DIM)
+		if not race.overtake_allowed():
+			aid = "DRS OFF"
+	elif race.overtake_mode == "p2p":
+		aid = ("BOOST %.1f" % p.p2p_t) if p.p2p_t > 0.0 else "P2P x%d  [SPACE]" % p.p2p_left
+		aid_col = UiStyle.PURPLE if p.p2p_t > 0.0 else (UiStyle.TEXT if race.p2p_ready(p) else UiStyle.DIM)
+	if aid != "":
+		UiStyle.panel(self, Rect2(W - 132, 50, 118, 18), Color(aid_col.r * 0.25, aid_col.g * 0.25, aid_col.b * 0.25, 0.9), 4, aid_col, 1)
+		UiStyle.text(self, aid, Vector2(W - 73, 64), 12, aid_col, HORIZONTAL_ALIGNMENT_CENTER, 118)
 
 	# --- next corner strip (bottom of the panel)
 	var nc := track.next_corner(p.last_idx)

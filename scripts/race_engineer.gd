@@ -38,6 +38,15 @@ var _plan_hold_n := 0
 var _pace_ok := 0
 var _pace_n := 0
 var _tp_pending := false
+var _radar_said := {}
+var strat_n := 0                         # team-strategy items judged this race (start tyre, each planned stop, pace calls...)
+var strat_ok := 0                        # ...that the driver kept to
+var strat_log: Array[String] = []        # one line per judged item, for the race report
+var _stops_judged := {}                  # planned stop index -> true once judged
+var _start_judged := false
+var _last_check_lap := -9
+var appeals_won := 0
+var appeals_lost := 0
 var _tp_stint_called := false
 var _tp_offset := 0
 var _tp_rng := RandomNumberGenerator.new()
@@ -81,16 +90,15 @@ func note(text: String, kind := 1) -> void:
 		notes.pop_front()
 
 
-## The principal gives an instruction mid-race. The driver answers with [Y] (copy) or [U] (refuse); some are checked afterwards.
+## The principal gives an instruction mid-race. It counts as accepted unless the driver refuses ([U] or the REFUSE button)
+## before the countdown runs out; [Y] / COPY accepts at once. Accepted instructions are checked afterwards.
 func _maybe_order(p: RaceEntry) -> void:
 	if not career_orders or race.state != RaceManager.State.RACING or p.finished or p.pit_state != RaceEntry.Pit.NONE:
 		return
 	var t := _now()
 	if not order.is_empty():
 		if t > float(order["deadline"]):
-			tp_refused += 1
-			say("Principal: No answer? I'll take that as a no.", 1)
-			order = {}
+			reply_order(true, true)
 		return
 	if not _accepted.is_empty() or t - _last_order < 35.0 or _orders_issued >= 4:
 		return
@@ -102,7 +110,7 @@ func _maybe_order(p: RaceEntry) -> void:
 	var text := ""
 	if mate != null and not mate.retired and not mate.finished and mate.position == p.position + 1 and race.gap_between(p, mate) < 1.8 and randf() < 0.5:
 		kind = "swap"
-		text = "%s is quicker on strategy. Let him through." % mate.name
+		text = "%s is quicker on strategy. Let them through." % mate.name
 	elif p.tyres.wear > 0.5 and race.laps - lap_now >= 3 and randf() < 0.5:
 		kind = "save"
 		text = "Look after the tyres. Ease off for two laps."
@@ -117,10 +125,10 @@ func _maybe_order(p: RaceEntry) -> void:
 	_orders_issued += 1
 	tp_orders += 1
 	order = {"kind": kind, "text": text, "born": t, "deadline": t + 10.0, "mate": mate.name if mate != null else ""}
-	say("%s: %s  [Y] copy  [U] refuse" % [principal.get("name", "Principal"), text], 2)
+	say("%s: %s  (accepted unless you refuse: [U])" % [principal.get("name", "Principal"), text], 2)
 
 
-func reply_order(accept: bool) -> void:
+func reply_order(accept: bool, silent := false) -> void:
 	if order.is_empty():
 		return
 	var o := order
@@ -131,7 +139,7 @@ func reply_order(accept: bool) -> void:
 		o["start_lap"] = race.player.lap_count
 		o["at"] = _now()
 		_accepted = o
-		say("%s: Good. %s" % [who, "Let me know when he is through." if o["kind"] == "swap" else "Two laps."], 0)
+		say("%s: %s %s" % [who, "Copy, we go with that." if silent else "Good.", "Let me know when they are through." if o["kind"] == "swap" else "Two laps."], 0)
 	else:
 		tp_refused += 1
 		if rapport >= 60.0:
@@ -156,7 +164,7 @@ func _verify_order(p: RaceEntry) -> void:
 			_accepted = {}
 		elif _now() - float(o["at"]) > 40.0:
 			tp_refused += 1
-			say("%s: You said you'd let him by!" % who, 2)
+			say("%s: You said you would let them by!" % who, 2)
 			_accepted = {}
 		return
 	var done := p.lap_count - int(o["start_lap"])
@@ -173,6 +181,77 @@ func _verify_order(p: RaceEntry) -> void:
 			tp_refused += 1
 			say("%s: That wasn't what I asked for." % who, 1)
 		_accepted = {}
+
+
+# ----------------------------------------------------------------- live set-up calls
+# Every couple of laps the engineer looks at the latest telemetry. A change the driver can make from the cockpit (brake
+# balance, diff, brake pressure) is offered at once - [N] makes it; anything else (wings, bars) is done at the next stop.
+
+const SETUP_CALL_EVERY := 25.0         # seconds of telemetry between two looks
+const SETUP_OFFER_FOR := 20.0
+const MAX_SETUP_CALLS := 3
+
+var setup_offer := {}                  # {text, key, steps, cockpit, born}
+var pit_setup: Array = []              # accepted changes for the next stop: {key, steps}
+var setup_calls := 0
+var setup_applied := 0
+var _tele_snap := {}
+var _tele_snap_t := 0.0
+var _setup_keys := {}                  # setting -> calls made about it this race
+
+
+func _live_setup_call(p: RaceEntry) -> void:
+	if tele == null or p.tp_team or p.finished or race.state != RaceManager.State.RACING:
+		return                                       # (pit-wall cars are the principal's, not a driver's, to set up)
+	if not setup_offer.is_empty() and _now() - float(setup_offer["born"]) > SETUP_OFFER_FOR:
+		setup_offer = {}
+	var secs := tele.time - _tele_snap_t             # the first window starts at the green flag (empty snapshot = zeros)
+	if secs < SETUP_CALL_EVERY or not setup_offer.is_empty() or setup_calls >= MAX_SETUP_CALLS or race.laps - p.lap_count < 1:
+		return
+	var win := {}
+	for k in tele.s:
+		win[k] = float(tele.s[k]) - float(_tele_snap.get(k, 0.0))
+	_tele_snap = tele.s.duplicate()
+	_tele_snap_t = tele.time
+	var item := Advice.live_call(win, secs, Game.staff_for("engineer"), Game.setup, int(tele.time * 10.0) + setup_calls)
+	if item.is_empty() or int(_setup_keys.get(item["key"], 0)) >= 1:
+		return                                       # one call per setting: after that the problem is the driving, not the car
+	_setup_keys[item["key"]] = int(_setup_keys.get(item["key"], 0)) + 1
+	setup_calls += 1
+	item["born"] = _now()
+	setup_offer = item
+	say("Engineer: %s  [N] %s" % [item["text"], "to change it now." if item["cockpit"] else "and we do it at the next stop."], 1)
+
+
+## The driver says yes to the engineer's set-up call ([N]).
+func accept_setup_offer() -> bool:
+	if setup_offer.is_empty():
+		return false
+	var o := setup_offer
+	setup_offer = {}
+	if bool(o["cockpit"]):
+		Game.setup.adjust(String(o["key"]), int(o["steps"]))
+		race.player.car.apply_setup(Game.setup)
+		setup_applied += 1
+		var p := Game.setup.param(String(o["key"]))
+		say("Engineer: changed. %s is now %s." % [p.get("label", o["key"]), Game.setup.format(String(o["key"]))], 0)
+	else:
+		pit_setup.append({"key": o["key"], "steps": o["steps"]})
+		say("Engineer: copy, we'll make that change at your next stop.", 0)
+	return true
+
+
+func _apply_pit_setup() -> void:
+	if pit_setup.is_empty():
+		return
+	var names: Array[String] = []
+	for ch in pit_setup:
+		Game.setup.adjust(String(ch["key"]), int(ch["steps"]))
+		names.append(String(Game.setup.param(String(ch["key"])).get("label", ch["key"])).to_lower())
+	race.player.car.apply_setup(Game.setup)
+	setup_applied += pit_setup.size()
+	pit_setup.clear()
+	say("Engineer: set-up change done in the stop (%s)." % ", ".join(names), 0)
 
 
 func current_note() -> Dictionary:
@@ -198,6 +277,28 @@ func _on_penalty(e: RaceEntry, secs: float, points: int, reason: String) -> void
 		return
 	var pts := (" and %d licence point%s" % [points, "" if points == 1 else "s"]) if points > 0 else ""
 	say("Stewards: %d second time penalty%s for %s. Keep it clean." % [int(secs), pts, reason], 2)
+	var i := race.appealable(e)
+	if e.is_player and not e.tp_team and i >= 0:
+		say("We can appeal that: about %d%% chance. Press F or click APPEAL." % int(race.appeal_chance(e, i) * 100.0), 1)
+
+
+func _on_appeal(e: RaceEntry, text: String, kind: int) -> void:
+	if e.is_player and not e.tp_team:
+		say(text, [0, 1, 2][kind])
+		if kind == 1:
+			appeals_won += 1
+		elif kind == 2:
+			appeals_lost += 1
+
+
+## The driver asks the stewards to look again at the last penalty that can still be appealed.
+func request_appeal() -> void:
+	var p := race.player
+	var i := race.appealable(p)
+	if i < 0:
+		say("There's nothing we can appeal right now." if not race.pending_appeal(p) else "The stewards are still looking at it.", 0)
+		return
+	race.appeal(p, i)
 
 
 func _on_failed(e: RaceEntry, _kind: String, text: String) -> void:
@@ -274,6 +375,7 @@ func start() -> void:
 		race.order_result.connect(_on_order)
 		race.flag_changed.connect(_on_flag)
 		race.incident.connect(_on_incident)
+		race.appeal_result.connect(_on_appeal)
 	_prev_wet = weather.wetness
 	_recompute_plan()
 
@@ -312,11 +414,13 @@ func _physics_process(delta: float) -> void:
 	_watch_laps(p)
 	_watch_tyres(p)
 	_watch_weather(p)
+	_watch_radar()
 	_watch_pit(p)
 	_gap_clock += delta
 	if _gap_clock >= 0.5:
 		_gap_clock = 0.0
 		_watch_gaps(p)
+		_watch_temps(p)
 		_watch_tp_call(p)
 		_maybe_order(p)
 		_verify_order(p)
@@ -394,6 +498,7 @@ func _watch_state(p: RaceEntry) -> void:
 			say("Lights out and away we go!", 1)
 		RaceManager.State.FINISHED:
 			finish_plan(p)
+			_strategy_summary(p)
 			var pen := " Time penalties total +%ds." % int(p.penalty) if p.penalty > 0.0 else ""
 			say("Chequered flag! You finish P%d.%s" % [p.position, pen], 1)
 
@@ -415,6 +520,8 @@ func _watch_laps(p: RaceEntry) -> void:
 	var gaps := _neighbour_gaps(p)
 	say("Lap %d done: %s.%s You're P%d. %s" % [lap, Hud.fmt_time(p.last_lap), tag, p.position, gaps], 0)
 	_plan_calls(p, lap)
+	_strategy_check(p, lap)
+	_live_setup_call(p)
 	if lap == race.laps - 1:
 		say("Final lap. Bring it home.", 1)
 	elif lap == int(ceil(race.laps / 2.0)) and not p.mandatory_done() and not p.pit_request and weather.wetness < 0.3:
@@ -449,6 +556,121 @@ func _plan_calls(p: RaceEntry, lap: int) -> void:
 		say("Plan: finish P%d. You are P%d." % [target, p.position], 0)
 
 
+## The team strategy the driver is expected to follow: the agreed plan from the strategy meeting (fixed stops), or the
+## team's own (the start tyre and the stop the principal reads from the tyre wear, which moves as the race goes).
+## Weather changes excuse every stop and tyre call after them.
+func agreed_stops() -> Array:
+	return strategy["stops"] if strategy.get("accepted", false) and strategy.has("stops") else []
+
+
+func _judging() -> bool:
+	return career_orders or not strategy.is_empty()
+
+
+func _weather_excuse() -> bool:
+	return weather.wetness >= 0.3 or race.player.tyres.compound == TyreState.Compound.WET
+
+
+func _judge(ok: bool, line: String) -> void:
+	strat_n += 1
+	strat_ok += 1 if ok else 0
+	strat_log.append(("kept: " if ok else "missed: ") + line)
+
+
+## A stop the driver makes: was it the planned one (lap within one either way, the planned tyre)?
+func _judge_stop(p: RaceEntry) -> void:
+	if not _judging() or _weather_excuse():
+		return
+	var k := p.pit_stops                         # stop number k (0-based): pit_stops counts the finished ones
+	var lap_now := maxi(p.lap_count, 0) + 1
+	var stops := agreed_stops()
+	if not strategy.get("accepted", false):      # the team's own plan
+		var pl := int(plan.get("pit_lap", -1))
+		if pl <= 0:
+			_judge(false, "an unplanned stop on lap %d" % lap_now)
+			say("The team didn't want that stop. Noted.", 1)
+		else:
+			var ok := absi(lap_now - pl) <= 1
+			_judge(ok, "the team's stop (lap %d, made lap %d)" % [pl, lap_now])
+			say("Stop on the team's plan. Good." if ok else "We wanted you in on lap %d. Noted." % pl, 0 if ok else 1)
+		return
+	if k >= stops.size():
+		_judge(false, "an extra stop on lap %d" % lap_now)
+		say("That stop wasn't in the plan. We'll make it work.", 1)
+		return
+	var st: Dictionary = stops[k]
+	_stops_judged[k] = true
+	var lap_ok := absi(lap_now - int(st["lap"])) <= 1
+	var tyre_ok := p.next_compound == int(st["tyre"])
+	_judge(lap_ok and tyre_ok, "stop %d (planned lap %d on %s, made lap %d on %s)" % [k + 1, int(st["lap"]), TyreState.compound_name(int(st["tyre"])),
+		lap_now, TyreState.compound_name(p.next_compound)])
+	if lap_ok and tyre_ok:
+		say("Stop %d, right on plan. Good." % (k + 1), 0)
+	elif not tyre_ok:
+		say("We planned %s for this stint, not %s. Noted." % [TyreState.compound_name(int(st["tyre"])).to_lower() + "s", TyreState.compound_name(p.next_compound).to_lower() + "s"], 1)
+	else:
+		say("Stop %d is %s the plan (lap %d). Noted." % [k + 1, "ahead of" if lap_now < int(st["lap"]) else "behind", int(st["lap"])], 1)
+
+
+## Every lap: the start tyre (once), a planned stop that was skipped, and a strategy check on the radio every couple of laps.
+func _strategy_check(p: RaceEntry, lap: int) -> void:
+	if not _judging():
+		return
+	if not _start_judged and strategy.has("start"):
+		_start_judged = true
+		var want := int(strategy["start"])
+		var used: int = p.compounds_used[0] if not p.compounds_used.is_empty() else p.tyres.compound
+		if used != TyreState.Compound.WET:          # a wet start is the weather's call
+			_judge(used == want, "start on %s (started on %s)" % [TyreState.compound_name(want), TyreState.compound_name(used)])
+	var stops := agreed_stops()
+	var off := ""
+	for k in stops.size():
+		if _stops_judged.has(k) or k < p.pit_stops:
+			continue
+		var st: Dictionary = stops[k]
+		if lap > int(st["lap"]) + 1 and p.pit_state == RaceEntry.Pit.NONE:
+			_stops_judged[k] = true
+			if not _weather_excuse():
+				_judge(false, "stop %d skipped (planned lap %d)" % [k + 1, int(st["lap"])])
+				off = "we planned to stop on lap %d and you stayed out" % int(st["lap"])
+		break
+	if off != "":
+		say("Strategy: off plan - %s. That will be in the report." % off, 2)
+		_last_check_lap = lap
+		return
+	if lap - _last_check_lap < 2 or lap >= race.laps:
+		return
+	_last_check_lap = lap
+	var nxt := ""
+	if strategy.get("accepted", false):
+		for k in stops.size():
+			if k >= p.pit_stops and not _stops_judged.has(k):
+				nxt = "next stop lap %d for %s" % [int(stops[k]["lap"]), TyreState.compound_name(int(stops[k]["tyre"])).to_lower() + "s"]
+				break
+		if nxt == "":
+			nxt = "no more stops, run to the flag"
+	else:
+		var pl := int(plan.get("pit_lap", -1))
+		nxt = ("the team will call your stop around lap %d" % pl) if pl > 0 else "no stop planned, run to the flag"
+	var pace_note := (" Pace calls %d of %d." % [_pace_ok, _pace_n]) if _pace_n > 0 else ""
+	if _weather_excuse():
+		say("Strategy check: the rain has put the planned stops on hold. Stay on the wets until there's a dry line.", 0)
+		return
+	if strat_n == 0 or strat_ok == strat_n:
+		say("Strategy check: on plan, %s.%s" % [nxt, pace_note], 0)
+	else:
+		say("Strategy check: %d of %d calls kept so far, %s.%s" % [strat_ok, strat_n, nxt, pace_note], 1)
+
+
+## At the flag: planned stops the race ended before are dropped; one line on how the strategy went.
+func _strategy_summary(p: RaceEntry) -> void:
+	if not _judging() or strat_n == 0:
+		return
+	var share := float(strat_ok) / float(strat_n)
+	say("Strategy: you kept %d of %d calls. %s" % [strat_ok, strat_n,
+		"The team will like that." if share >= 0.8 else ("Some of it went our way." if share >= 0.5 else "The team won't be happy about that.")], 1 if share >= 0.5 else 2)
+
+
 ## Called when the race ends: judges the agreed plan.
 func finish_plan(p: RaceEntry) -> void:
 	if not strategy.get("accepted", false) or strategy.get("partial", false):
@@ -457,6 +679,7 @@ func finish_plan(p: RaceEntry) -> void:
 	if _pace_n > 0:
 		plan_total += 1
 		plan_met += 1 if float(_pace_ok) / float(_pace_n) >= 0.5 else 0
+		_judge(float(_pace_ok) / float(_pace_n) >= 0.5, "pace calls (%d of %d laps)" % [_pace_ok, _pace_n])
 	if int(strategy.get("p1_pos", 0)) > 0 and _plan_hold_n > 0:
 		plan_total += 1
 		plan_met += 1 if float(_plan_hold_ok) / float(_plan_hold_n) >= 0.7 else 0
@@ -486,6 +709,38 @@ func _watch_tyres(p: RaceEntry) -> void:
 				say("Tyres at %d%%, grip is starting to fall away. %s" % [pct, _plan_sentence()], 1)
 			else:
 				say("Tyres at %d%%, they're falling off a cliff. Box, box!" % pct, 2)
+
+
+## Brakes and tyre temperatures: fade in the tow, cold tyres on the out-lap, the drying line.
+func _watch_temps(p: RaceEntry) -> void:
+	if race.state != RaceManager.State.RACING or p.finished or p.in_pit_sequence() or p.tp_team:
+		return
+	if p.brake_temp > RaceManager.BRAKE_FADE_AT - 30.0 and _can("brakes", 35.0):
+		say("Brakes are at %d degrees and fading. Pull out of the tow for a lap to cool them." % int(p.brake_temp), 1)
+	if p.tyres.temp < 0.42 and p.car.forward_speed > 30.0 and _can("cold_tyres", 60.0):
+		say("Tyres are cold (%d degrees). Easy on the throttle out of the slow corners until they come in." % TyreState.celsius(p.tyres.temp), 1)
+	elif p.tyres.temp_r > 0.9 and _can("hot_rears", 50.0):
+		say("Rears are overheating. Smoother on the throttle.", 1)
+	if race.dry_line > 0.5 and not p.tyres.is_wet_tyre() and _can("dry_line", 90.0):
+		say("There's a dry line now. Stay on it - it's wet off line.", 0)
+	elif race.dry_line > 0.5 and p.tyres.is_wet_tyre() and weather.wetness < 0.45 and _can("dry_line_wets", 90.0):
+		say("Dry line is forming. Use the wet patches to cool the wets.", 0)
+
+
+## Forecast changes, about a lap ahead (driver modes; the principal's pit wall has its own radar call).
+func _watch_radar() -> void:
+	if not auto_call:
+		return
+	var ch := weather.next_change()
+	if ch.is_empty() or race.order.is_empty() or not race.is_racing():
+		return
+	var prog := float(race.order[0].total) / float(race.track.samples.size()) / float(race.laps)
+	var key := "%.2f" % float(ch["at"])
+	if not _radar_said.has(key) and prog >= float(ch["at"]) - 1.0 / float(race.laps):
+		_radar_said[key] = true
+		var wetter: bool = float(WeatherSystem.PRESETS[int(ch["type"])]["wet"]) > weather.wetness
+		say("Radar: %s in about a lap. %s" % ["rain" if wetter else "the rain stopping",
+			"Be ready to box for wets when it gets slippery." if wetter else "Slicks once there's a dry line."], 1)
 
 
 func _watch_weather(p: RaceEntry) -> void:
@@ -526,12 +781,16 @@ func _watch_pit(p: RaceEntry) -> void:
 				say("Box box! Pit limiter, 80 km/h. We have control of the car.", 2)
 			RaceEntry.Pit.SERVICE:
 				_service_start = _now()
+				_judge_stop(p)
 				if _tp_pending:
 					_tp_pending = false
 					tp_followed += 1
 				_tp_stint_called = false
 				_roll_tp_offset()
-				_give_setup_tip()
+				if pit_setup.is_empty():
+					_give_setup_tip()
+				else:
+					_apply_pit_setup()
 			RaceEntry.Pit.EXITING:
 				say("%s tyres on. Stationary %.1f seconds. Go go go!" % [TyreState.compound_name(p.tyres.compound), _now() - _service_start], 1)
 			RaceEntry.Pit.NONE:

@@ -23,6 +23,7 @@ var pit_alert := PitAlert.new()
 var rear := RearRadar.new()
 var results := ResultsPanel.new()
 var help := HelpPanel.new()
+var commentary := Commentary.new()
 var toast_label := Label.new()
 
 var _toast_until := 0.0
@@ -74,11 +75,14 @@ func setup(race: RaceManager, track: Track, weather: WeatherSystem, rig: CameraR
 	_place(flags, 0.5, 0.0, -FlagBanner.W * 0.5, 54, FlagBanner.W, FlagBanner.H)
 	_place(results, 0.5, 0.5, -ResultsPanel.W * 0.5, -230, ResultsPanel.W, 420)
 	_place(help, 0.5, 0.5, -HelpPanel.W * 0.5, -HelpPanel.H * 0.5, HelpPanel.W, HelpPanel.H)
+	commentary.connect_race(race)
+	_place(commentary, 0.0, 0.0, 14, 384, Commentary.W, Commentary.H)
 	debrief.race = race
 	tp_panel.race = race
 	tp_panel.engineer = engineer
+	tp_panel.weather = weather
 	tp_panel.visible = false
-	_place(tp_panel, 1.0, 0.0, -(TpPanel.W + 14), 166, TpPanel.W, TpPanel.H)
+	_place(tp_panel, 1.0, 0.0, -(TpPanel.W + 14), 14 + OverviewMap.H + 6, TpPanel.W, TpPanel.H)
 	tp_graph.race = race
 	_place(tp_graph, 0.0, 0.0, 330, 60, TpGraph.W, TpGraph.H)
 	tp_graph.mouse_filter = Control.MOUSE_FILTER_STOP

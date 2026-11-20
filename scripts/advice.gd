@@ -19,19 +19,62 @@ const NAMES := {"over_exit": "snap oversteer on corner exit", "over_entry": "a l
 
 
 static func _symptoms(t: Telemetry) -> Array[Dictionary]:
-	var tt := maxf(t.time, 1.0)
+	return _symptoms_from(t.s, t.time, 0.012)
+
+
+## `s`: seconds in each condition (Telemetry.s, or the difference over a window of `secs` seconds).
+static func _symptoms_from(s: Dictionary, secs: float, threshold: float) -> Array[Dictionary]:
+	var tt := maxf(secs, 1.0)
 	var raw := {
-		"over_exit": t.s["over_exit"], "over_entry": t.s["over_entry"], "over_mid": t.s["over_mid"],
-		"under": t.s["under_entry"] + t.s["under_mid"] + t.s["under_exit"],
-		"lock_front": t.s["lock_front"] * 3.0, "lock_rear": t.s["lock_rear"] * 3.0, "wheelspin": t.s["wheelspin"] * 1.5,
+		"over_exit": s["over_exit"], "over_entry": s["over_entry"], "over_mid": s["over_mid"],
+		"under": float(s["under_entry"]) + float(s["under_mid"]) + float(s["under_exit"]),
+		"lock_front": float(s["lock_front"]) * 3.0, "lock_rear": float(s["lock_rear"]) * 3.0, "wheelspin": float(s["wheelspin"]) * 1.5,
 	}
 	var out: Array[Dictionary] = []
 	for k in raw:
 		var frac: float = float(raw[k]) / tt
-		if frac > 0.012:
+		if frac > threshold:
 			out.append({"key": k, "frac": frac})
 	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["frac"] > b["frac"])
 	return out
+
+
+## Changes the driver can make from the cockpit during a race (the rest wait for a pit stop).
+const COCKPIT := ["brake_bias", "diff", "brake_power"]
+
+
+## One set-up call during the race from the last few laps of telemetry (`window`: seconds per condition over `secs`).
+## Prefers a change the driver can make from the cockpit. {} when the car is fine. {text, key, steps, cockpit}
+static func live_call(window: Dictionary, secs: float, staff: Dictionary, setup: CarSetup, seed: int) -> Dictionary:
+	var syms := _symptoms_from(window, secs, 0.015)
+	if syms.is_empty():
+		return {}
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed
+	var exp := float(staff.get("exp", 30))
+	var judg := float(staff.get("judg", 35))
+	var sym: String = syms[0]["key"]
+	var fixes: Array = FIXES[sym]
+	var fix: Array = fixes[0]
+	for f in fixes:
+		if COCKPIT.has(String(f[0])):
+			fix = f
+			break
+	if rng.randf() < (1.0 - judg / 100.0) * 0.45:              # a poor read of the data
+		fix = DECOYS[rng.randi() % DECOYS.size()]
+		sym = "an imbalance somewhere"
+	var key: String = fix[0]
+	var steps: int = fix[1]
+	var p := setup.param(key)
+	var label: String = String(p.get("label", key))
+	var text: String
+	if exp < 40.0:
+		text = "We're seeing %s. Try a bit %s %s." % [NAMES.get(sym, sym), "more" if steps > 0 else "less", label.to_lower()]
+	else:
+		var amt := absf(steps * float(p.get("step", 1.0)))
+		var unit := "%" if key in ["brake_bias", "brake_power", "diff", "steer_sens"] else ""
+		text = "We're seeing %s. %s%s%s %s: %s." % [NAMES.get(sym, sym), "+" if steps > 0 else "-", ("%.1f" % amt).trim_suffix(".0"), unit, label.to_lower(), String(fix[2]).to_lower()]
+	return {"text": text, "key": key, "steps": steps, "cockpit": COCKPIT.has(key)}
 
 
 ## Engineer: {head, items:[{text, key, steps}]}. `seed` keeps the same race giving the same (possibly wrong) answer.

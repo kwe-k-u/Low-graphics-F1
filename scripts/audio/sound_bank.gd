@@ -7,14 +7,34 @@ extends RefCounted
 const RATE := 16000
 
 
-static func _wav(data: PackedFloat32Array, loop := false) -> AudioStreamWAV:
+const HI_RATE := 22050            # engines: a little brighter than the effects
+const OVERRIDE_DIR := "res://audio/"
+
+
+## A recorded sample dropped into res://audio/<name>.ogg / .wav / .mp3 replaces the generated one (looping ones loop).
+static func override(name: String, loop := false) -> AudioStream:
+	for ext in ["ogg", "wav", "mp3"]:
+		var path := "%s%s.%s" % [OVERRIDE_DIR, name, ext]
+		if ResourceLoader.exists(path):
+			var st: AudioStream = load(path)
+			if st is AudioStreamOggVorbis:
+				(st as AudioStreamOggVorbis).loop = loop
+			elif st is AudioStreamMP3:
+				(st as AudioStreamMP3).loop = loop
+			elif st is AudioStreamWAV and loop:
+				(st as AudioStreamWAV).loop_mode = AudioStreamWAV.LOOP_FORWARD
+			return st
+	return null
+
+
+static func _wav(data: PackedFloat32Array, loop := false, rate := RATE) -> AudioStreamWAV:
 	var bytes := PackedByteArray()
 	bytes.resize(data.size() * 2)
 	for i in data.size():
 		bytes.encode_s16(i * 2, int(clampf(data[i], -1.0, 1.0) * 30000.0))
 	var w := AudioStreamWAV.new()
 	w.format = AudioStreamWAV.FORMAT_16_BITS
-	w.mix_rate = RATE
+	w.mix_rate = rate
 	w.stereo = false
 	w.data = bytes
 	if loop:
@@ -44,8 +64,8 @@ static func _white(n: int, seed_value := 1) -> PackedFloat32Array:
 
 
 ## One-pole low-pass.
-static func _lowpass(d: PackedFloat32Array, hz: float) -> PackedFloat32Array:
-	var a := exp(-TAU * hz / RATE)
+static func _lowpass(d: PackedFloat32Array, hz: float, rate := RATE) -> PackedFloat32Array:
+	var a := exp(-TAU * hz / rate)
 	var y := 0.0
 	var out := PackedFloat32Array()
 	out.resize(d.size())
@@ -200,3 +220,111 @@ static func radio() -> AudioStreamWAV:
 		if t < 0.045:
 			d[i] += 0.9 * sin(TAU * 1200.0 * t) * (1.0 - t / 0.045)
 	return _wav(_normalize(_lowpass(d, 3200.0), 0.4))
+
+
+## A fuller engine for the player's car: two slightly detuned harmonic sets (a slow beat that keeps the tone alive), an
+## uneven-firing burble, and some intake noise. 1 s loop at 22 kHz; `f0` and `f0 + detune` must be whole Hz.
+static func engine2(f0: float, harmonics: Array, drive: float, rasp: float, detune := 2.0, cutoff := 4200.0) -> AudioStreamWAV:
+	var n := HI_RATE
+	var d := PackedFloat32Array()
+	d.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(f0)
+	var noise := PackedFloat32Array()
+	noise.resize(n)
+	var y := 0.0
+	for i in n:
+		y = 0.85 * y + 0.15 * rng.randf_range(-1.0, 1.0)
+		noise[i] = y
+	var total := 0.0
+	for h in harmonics:
+		total += float(h)
+	for i in n:
+		var t := float(i) / HI_RATE
+		var s := 0.0
+		for h in harmonics.size():
+			var amp := float(harmonics[h])
+			s += amp * (sin(TAU * f0 * (h + 1) * t + h * 0.9) + 0.6 * sin(TAU * (f0 + detune) * (h + 1) * t + h * 1.7))
+		s /= total * 1.6
+		var burble := 1.0 + 0.14 * sin(TAU * (f0 * 0.25) * t) + 0.06 * sin(TAU * 7.0 * t)
+		d[i] = tanh(drive * s * burble + rasp * noise[i] * (0.7 + 0.3 * sin(TAU * f0 * 0.5 * t)))
+	var twice := PackedFloat32Array()
+	twice.append_array(d)
+	twice.append_array(d)
+	twice = _lowpass(twice, cutoff, HI_RATE)
+	return _wav(_normalize(twice.slice(n), 0.42), true, HI_RATE)
+
+
+## Overrun crackle: a sharp bang from the exhaust when lifting at high revs.
+static func pop() -> AudioStreamWAV:
+	var n := int(RATE * 0.12)
+	var d := _bandpass(_white(n, 131), 900.0, 0.8)
+	for i in n:
+		var t := float(i) / RATE
+		d[i] = d[i] * exp(-55.0 * t) * 1.4 + 0.8 * sin(TAU * 95.0 * t) * exp(-40.0 * t)
+	return _wav(_normalize(d, 0.75))
+
+
+## Turbo / energy-recovery whine: a thin high tone that rises and falls with the throttle.
+static func whine() -> AudioStreamWAV:
+	var n := RATE
+	var d := PackedFloat32Array()
+	d.resize(n)
+	for i in n:
+		var t := float(i) / RATE
+		d[i] = sin(TAU * 1100.0 * t) + 0.35 * sin(TAU * 2200.0 * t) + 0.15 * sin(TAU * 3301.0 * t)
+	return _wav(_normalize(d, 0.5), true)
+
+
+## Crowd in the grandstands: band-passed noise with slow, uneven swells. 4 s loop.
+static func crowd() -> AudioStreamWAV:
+	var n := RATE * 4
+	var a := _bandpass(_white(n, 141), 700.0, 0.9)
+	var b := _bandpass(_white(n, 142), 1400.0, 1.1)
+	var c := _bandpass(_white(n, 143), 2600.0, 1.4)
+	var d := PackedFloat32Array()
+	d.resize(n)
+	for i in n:
+		var t := float(i) / RATE
+		var sw1 := 0.7 + 0.3 * sin(TAU * 0.25 * t)
+		var sw2 := 0.6 + 0.4 * sin(TAU * 0.5 * t + 1.3)
+		var sw3 := 0.5 + 0.5 * sin(TAU * 0.75 * t + 2.1)
+		d[i] = a[i] * sw1 + 0.7 * b[i] * sw2 + 0.35 * c[i] * sw3
+	return _wav(_normalize(d, 0.7), true)
+
+
+## A cheer: the crowd rises, a few whistles, then settles.
+static func cheer() -> AudioStreamWAV:
+	var secs := 2.6
+	var n := int(RATE * secs)
+	var a := _bandpass(_white(n, 151), 900.0, 0.8)
+	var b := _bandpass(_white(n, 152), 1900.0, 1.0)
+	var d := PackedFloat32Array()
+	d.resize(n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 153
+	var whistles := []
+	for k in 3:
+		whistles.append([rng.randf_range(0.2, 1.4), rng.randf_range(1800.0, 2600.0), rng.randf_range(0.25, 0.5)])
+	for i in n:
+		var t := float(i) / RATE
+		var env := minf(t / 0.35, 1.0) * clampf((secs - t) / 1.4, 0.0, 1.0)
+		var s := (a[i] + 0.8 * b[i]) * env
+		for w in whistles:
+			var wt := t - float(w[0])
+			if wt > 0.0 and wt < float(w[2]):
+				var f := float(w[1]) * (1.0 + 0.25 * wt / float(w[2]))
+				s += 0.25 * sin(TAU * f * wt) * sin(PI * wt / float(w[2]))
+		d[i] = s
+	return _wav(_normalize(d, 0.8))
+
+
+## Kerb rumble: the tyres drumming over the ridges.
+static func kerb() -> AudioStreamWAV:
+	var n := RATE / 2
+	var d := _lowpass(_white(n, 161), 420.0)
+	for i in n:
+		var t := float(i) / RATE
+		var pulse := maxf(sin(TAU * 36.0 * t), 0.0)
+		d[i] = d[i] * (0.35 + 0.65 * pulse) + 0.4 * sin(TAU * 72.0 * t) * pulse
+	return _wav(_normalize(d, 0.8), true)

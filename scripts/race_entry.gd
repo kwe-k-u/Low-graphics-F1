@@ -22,6 +22,10 @@ var reliability := 0.0      # failure-rate multiplier (0 = never fails, 1 = a ty
 var ego := 50.0
 var teamwork := 50.0
 var hold_order := false     # team order: do not attack the teammate
+var classified_running := false  # still on track when the race was called: classified by position
+var reset_grace := 0.0        # seconds after a reset: steering eases back in
+var reset_check := 0.0        # seconds until the reset is checked (still off the road -> placed again)
+var ghost_t := 0.0          # seconds left as a ghost after a reset
 var let_by: RaceEntry = null  # team order: let this teammate through
 var let_by_t := 0.0
 var orders_given := 0
@@ -46,6 +50,20 @@ var surface := 0             # Track.Surface under the car
 var dirt := 0.0             # 0..1 stones and dust on the tyres after leaving the track
 var tp_team := false        # Team Principal mode: this car belongs to the human principal (pit calls are theirs)
 var box := 0                # pit box / grid slot
+# Team Principal strategy and the pit wall's conversation with the driver
+var tp_plan := {}           # the race plan (StrategyAdvisor.suggest): {start, stops [{lap, tyre, why}], summary, ...}
+var tp_auto := false        # the car follows the plan and boxes for the weather on its own
+var tyre_chosen := false    # the principal picked the next set by hand (the auto logic leaves it alone)
+var auto_skip_lap := -1     # the principal cancelled an automatic call: no new one on this lap
+var weather_stop_t := 0.0   # seconds the conditions have favoured the other kind of tyre
+var skill := 0.7            # driver skill 0..1 (pit-wall decisions: feel for the track, tyre manner)
+var morale := 62.0
+var req_accepted := 0       # requests the principal said yes to / no to (manager career: morale)
+var req_declined := 0
+var eng_tweaks := 0         # engineer's set-up suggestions the driver tried / turned down in the race
+var eng_refused := 0
+var appeals_won := 0
+var appeals_lost := 0
 
 var total := 0              # progress in track samples; negative on the grid
 var last_idx := 0           # nearest track sample (windowed search)
@@ -78,6 +96,16 @@ var react_t := 0.0
 var tow := 0.0
 var tow_target: RaceEntry
 var tow_dist := 999.0
+
+var brake_temp := 300.0     # deg C (discs); above ~950 the brakes fade
+var brake_max := 0.0
+
+# Overtaking aids: DRS (open in a zone if within a second of the car ahead at its detection point) and push-to-pass.
+var drs_zone := -1          # zone this car is allowed DRS in (-1: none)
+var drs_open := false
+var p2p_left := 0           # push-to-pass uses left
+var p2p_t := 0.0            # seconds of boost remaining
+var p2p_cd := 0.0           # cool-down before it can be used again
 
 # Stewards
 var penalties: Array[Dictionary] = []   # {secs, points, reason}
