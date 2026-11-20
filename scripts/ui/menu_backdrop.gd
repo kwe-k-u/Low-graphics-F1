@@ -13,7 +13,8 @@ func _init() -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
-	queue_redraw()
+	if UiStyle.due(self, 30.0):
+		queue_redraw()
 
 
 func _draw() -> void:

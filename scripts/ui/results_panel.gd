@@ -22,7 +22,8 @@ func _init() -> void:
 func _process(_delta: float) -> void:
 	visible = race != null and (race.player.finished or race.state == RaceManager.State.FINISHED)
 	if visible:
-		queue_redraw()
+		if UiStyle.due(self, 30.0):
+			queue_redraw()
 
 
 ## The podium: P2 / P1 / P3 on their steps, names and team colours, confetti when you're up there.
@@ -53,6 +54,12 @@ func _draw_podium(t: float) -> void:
 
 
 func _draw() -> void:
+	var __t := Perf.t()
+	_draw_body()
+	Perf.add("draw.results_panel", __t)
+
+
+func _draw_body() -> void:
 	var p := race.player
 	if race.state != RaceManager.State.FINISHED:
 		var sim := race.can_simulate_to_end() and not race.player.tp_team

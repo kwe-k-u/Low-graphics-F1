@@ -276,7 +276,16 @@ func _apply_layers() -> void:
 		collision_mask = 1 | 2 | 4 if ai_car else 1 | 4
 
 
+var _ray_q: PhysicsRayQueryParameters3D
+
+
 func _physics_process(delta: float) -> void:
+	var __t := Perf.t()
+	_physics_tick(delta)
+	Perf.add("car", __t)
+
+
+func _physics_tick(delta: float) -> void:
 	var dt := delta
 	var bas := global_basis
 	forward_speed = bas.z.dot(linear_velocity)
@@ -285,10 +294,14 @@ func _physics_process(delta: float) -> void:
 	# 1. Suspension rays.
 	var space := get_world_3d().direct_space_state
 	var down := -bas.y
+	var __r := Perf.t()
 	for i in 4:
 		var mount: Vector3 = global_transform * WHEEL_POS[i]
-		var q := PhysicsRayQueryParameters3D.create(mount, mount + down * (SPRING_FREE + WHEEL_RADIUS), 1, [get_rid()])
-		var hit := space.intersect_ray(q)
+		if _ray_q == null:                # one reusable query per car (was a new object + exclude array per ray)
+			_ray_q = PhysicsRayQueryParameters3D.create(mount, mount, 1, [get_rid()])
+		_ray_q.from = mount
+		_ray_q.to = mount + down * (SPRING_FREE + WHEEL_RADIUS)
+		var hit := space.intersect_ray(_ray_q)
 		if hit.is_empty():
 			_grounded[i] = false
 			_raw[i] = 0.0
@@ -298,6 +311,7 @@ func _physics_process(delta: float) -> void:
 			_hit_n[i] = hit["normal"]
 			_raw[i] = SPRING_FREE + WHEEL_RADIUS - mount.distance_to(hit["position"])
 
+	Perf.add("car.rays", __r)
 	# 2. Spring + damper + anti-roll -> vertical load on each tyre.
 	for i in 4:
 		if not _grounded[i]:

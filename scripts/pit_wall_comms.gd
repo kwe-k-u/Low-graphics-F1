@@ -69,6 +69,12 @@ func _add(e: RaceEntry, kind: String, text: String, from := "driver", accept := 
 
 
 func _physics_process(delta: float) -> void:
+	var __t := Perf.t()
+	_physics_tick(delta)
+	Perf.add("pit_wall_comms", __t)
+
+
+func _physics_tick(delta: float) -> void:
 	if race.state != RaceManager.State.RACING:
 		return
 	var t := _now()

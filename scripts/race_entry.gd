@@ -99,6 +99,8 @@ var tow_dist := 999.0
 
 var brake_temp := 300.0     # deg C (discs); above ~950 the brakes fade
 var brake_max := 0.0
+var _wear_dt := 0.0       # time banked for the tyre/brake model (it runs every other physics tick)
+var tick_phase := 0       # which alternate tick this car's tyre model and AI use (entries alternate)
 
 # Overtaking aids: DRS (open in a zone if within a second of the car ahead at its detection point) and push-to-pass.
 var drs_zone := -1          # zone this car is allowed DRS in (-1: none)

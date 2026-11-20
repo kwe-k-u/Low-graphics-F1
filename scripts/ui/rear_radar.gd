@@ -25,7 +25,8 @@ func _init() -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
-	queue_redraw()
+	if UiStyle.due(self, 30.0):
+		queue_redraw()
 
 
 static func colour_for(d: float) -> Color:
@@ -37,6 +38,12 @@ static func colour_for(d: float) -> Color:
 
 
 func _draw() -> void:
+	var __t := Perf.t()
+	_draw_body()
+	Perf.add("draw.rear_radar", __t)
+
+
+func _draw_body() -> void:
 	if race == null or not race.is_racing() or race.player.finished:
 		return
 	var p := race.player

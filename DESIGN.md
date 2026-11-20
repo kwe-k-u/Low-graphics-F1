@@ -54,6 +54,18 @@ Gotcha worth remembering: `RigidBody3D` damp mode defaults to *combine* with the
   shifts, wheel gun, thumps, start beeps, radio squelch, positional engines with Doppler. No asset files; swap in recordings later.
 - Low-end hardware: [F2] cycles Low/Medium/High (3D render scale, shadows, rain density). Measured on an Intel UHD 620 at 1280x720
   with 8 cars: ~69 / 57 / 55 fps (`--bench`).
+  `--bench` also prints frame / process / physics ms, draw calls and per-section physics timers (`Perf`, scripts/perf.gd).
+  A/B switches: `--bench-len=<s>`, `--perf-nohud`, `--perf-noshadow`, `--perf-phys=<Hz>`, `--perf-hide=<hud vars, comma list>`.
+- Performance budget (profiled 8-car race, High): the HUD was the largest cost (34 fps with it, 87 without), then the scripted
+  physics (~3.9 ms per 120 Hz tick). Rules that came out of it:
+  - HUD panels never redraw every frame: `UiStyle.due(self, hz)` throttles them (dash 60, maps 30-40, flags/radar 30,
+    commentary 20 while a line is up, tower/tyres/strategy/principal panel 10, help 5).
+  - Static geometry is drawn once: the circuit map has a static layer (outline, corners) and a car layer; the local map
+    caches the road, racing line, corners and pit lane in world XZ and draws them through one `draw_set_transform_matrix`.
+  - Wide polylines are not antialiased (Godot builds AA polylines from many feathered pieces); thin ones may be.
+  - Race bookkeeping (passes, slipstream, DRS, track state, stewards, orders, flags) runs at 40 Hz (`SLOW_EVERY`), the
+    tyre/brake model and AI driving decisions every other tick (cars alternate via `RaceEntry.tick_phase`), with the
+    banked time. Car physics, progress and surface grip stay at 120 Hz. Wheel rays reuse one query object per car.
 
 ## Racing line (milestone 3c)
 `RacingLine` solves a minimum-curvature line inside the track limits (coarse-to-fine relaxation, ~100 ms at startup), then builds an

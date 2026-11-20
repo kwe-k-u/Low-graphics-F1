@@ -181,6 +181,7 @@ func _ready() -> void:
 
 		if e.is_player:
 			player = e
+		e.tick_phase = entries.size() % 2
 		entries.append(e)
 	order = entries.duplicate()
 	if adaptive:
@@ -394,7 +395,18 @@ func _pick_start_compound(e: RaceEntry) -> int:
 	return TyreState.Compound.MEDIUM if r < 0.7 else TyreState.Compound.HARD
 
 
+const SLOW_EVERY := 3        # physics ticks per bookkeeping pass (120 Hz / 3 = 40 Hz)
+var _slow_dt := 0.0
+var _tick_n := 0
+
+
 func _physics_process(delta: float) -> void:
+	var __t := Perf.t()
+	_physics_tick(delta)
+	Perf.add("race_manager", __t)
+
+
+func _physics_tick(delta: float) -> void:
 	if replay_active:
 		return                   # watching the replay: the cars are puppets, the race is over and must not change
 	_t += delta
@@ -412,26 +424,45 @@ func _physics_process(delta: float) -> void:
 			race_time += delta
 
 	var n := track.samples.size()
+	var __t := Perf.t()
 	for e in entries:
 		_update_progress(e, n, delta)
 		_update_pit(e, n, delta)
-		e.ghost_t = maxf(e.ghost_t - delta, 0.0)
 		_check_reset(e, delta)
+		e.ghost_t = maxf(e.ghost_t - delta, 0.0)
 		e.car.set_ghost(e.hidden or e.retired or e.finished or e.in_pit_sequence() or e.ghost_t > 0.0)
+	Perf.add("rm.progress+pit", __t)
+	__t = Perf.t()
 	order = _standings()
-	if state == State.RACING:
-		_detect_overtakes()
-	if is_racing():
-		_update_tow()
-		_update_overtake(delta)
-		_update_track_state(delta)
-		_stewards(delta)
-		_teammate_fights(delta)
-		_apply_orders(delta)
-		_sample_gaps(delta)
-		_update_flags(delta)
-		_investigations(delta)
-		_update_appeals()
+	Perf.add("rm.standings", __t)
+	# Race bookkeeping (passes, slipstream, DRS, track state, stewards, orders, flags) runs at 40 Hz, not 120: none of
+	# it needs physics-rate updates, and together it was ~0.5 ms of every tick. Timers get the accumulated time.
+	_slow_dt += delta
+	_tick_n += 1
+	if _tick_n % SLOW_EVERY == 0:
+		var sdt := _slow_dt
+		_slow_dt = 0.0
+		if state == State.RACING:
+			__t = Perf.t()
+			_detect_overtakes()
+			Perf.add("rm.overtakes", __t)
+		if is_racing():
+			__t = Perf.t()
+			_update_tow()
+			Perf.add("rm.tow", __t)
+			__t = Perf.t()
+			_update_overtake(sdt)
+			_update_track_state(sdt)
+			Perf.add("rm.drs+track", __t)
+			__t = Perf.t()
+			_stewards(sdt)
+			_teammate_fights(sdt)
+			_apply_orders(sdt)
+			_sample_gaps(sdt)
+			_update_flags(sdt)
+			_investigations(sdt)
+			_update_appeals()
+			Perf.add("rm.stewards+flags", __t)
 	if state == State.RACING and (player.finished or (player.retired and not finish_order.is_empty())):
 		_since_player_finish += delta
 		if finish_order.size() + _retired_count() >= entries.size() or _since_player_finish > call_after:
@@ -806,8 +837,11 @@ func _update_progress(e: RaceEntry, n: int, delta: float) -> void:
 		load *= Track.SURF_WEAR[surf]
 		load *= e.wear_mult
 		var front_share := clampf(0.5 + 0.25 * e.car.brake_in + 0.1 * minf(lat / 20.0, 1.0) - 0.2 * e.car.throttle_in, 0.2, 0.8)
-		e.tyres.update(delta, load, wet_here, front_share)
-		_update_brakes(e, delta)
+		e._wear_dt += delta                       # tyre and brake models every other tick (cars staggered)
+		if (_tick_n + e.tick_phase) % 2 == 0:
+			e.tyres.update(e._wear_dt, load, wet_here, front_share)
+			_update_brakes(e, e._wear_dt)
+			e._wear_dt = 0.0
 	# Surface: grass, gravel and sand cut grip and drag the car down; stones and dust cling to the tyres for a while afterwards.
 	if surf >= Track.Surface.GRASS:
 		e.dirt = maxf(e.dirt, 0.5 if surf == Track.Surface.GRASS else 1.0)

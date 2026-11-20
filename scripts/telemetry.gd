@@ -35,6 +35,12 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	var __t := Perf.t()
+	_physics_tick(delta)
+	Perf.add("telemetry", __t)
+
+
+func _physics_tick(delta: float) -> void:
 	var p := race.player
 	if p.last_lap > 0.0 and absf(p.last_lap - _seen_lap) > 0.0001:
 		_seen_lap = p.last_lap

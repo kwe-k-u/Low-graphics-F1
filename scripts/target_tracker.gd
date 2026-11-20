@@ -51,6 +51,12 @@ func _rival_of(e: RaceEntry) -> RaceEntry:
 
 
 func _physics_process(delta: float) -> void:
+	var __t := Perf.t()
+	_physics_tick(delta)
+	Perf.add("target_tracker", __t)
+
+
+func _physics_tick(delta: float) -> void:
 	if race.state != RaceManager.State.RACING:
 		return
 	_t += delta

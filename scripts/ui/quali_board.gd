@@ -16,7 +16,8 @@ func _init() -> void:
 
 
 func _process(_delta: float) -> void:
-	queue_redraw()
+	if UiStyle.due(self, 10.0):
+		queue_redraw()
 
 
 func sorted_rows() -> Array:

@@ -15,10 +15,17 @@ func _init() -> void:
 
 
 func _process(_delta: float) -> void:
-	queue_redraw()
+	if UiStyle.due(self, 10.0):
+		queue_redraw()
 
 
 func _draw() -> void:
+	var __t := Perf.t()
+	_draw_body()
+	Perf.add("draw.tyre_panel", __t)
+
+
+func _draw_body() -> void:
 	if race == null:
 		return
 	var p := race.player

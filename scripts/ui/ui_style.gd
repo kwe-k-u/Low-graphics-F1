@@ -18,6 +18,17 @@ const RED := Color(1.0, 0.25, 0.22)
 static var _boxes := {}
 
 
+## Redraw throttle for HUD panels: true at most `hz` times a second per item (so a panel's _draw no longer runs
+## every rendered frame at 144+ fps). Call from _process: `if UiStyle.due(self, 10): queue_redraw()`.
+static func due(ci: Object, hz: float) -> bool:
+	var now := Time.get_ticks_usec()
+	var last: int = ci.get_meta("_ui_due", 0)
+	if now - last < int(1000000.0 / hz):
+		return false
+	ci.set_meta("_ui_due", now)
+	return true
+
+
 static func box(color: Color, radius := 6, border := Color(0, 0, 0, 0), border_w := 0) -> StyleBoxFlat:
 	var key := "%s|%d|%s|%d" % [color.to_html(true), radius, border.to_html(true), border_w]
 	if not _boxes.has(key):

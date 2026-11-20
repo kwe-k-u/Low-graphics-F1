@@ -62,6 +62,12 @@ func best_time() -> float:
 
 
 func _physics_process(dt: float) -> void:
+	var __t := Perf.t()
+	_physics_tick(dt)
+	Perf.add("ghost_lap", __t)
+
+
+func _physics_tick(dt: float) -> void:
 	if race == null or not race.is_racing():
 		return
 	var p := race.player

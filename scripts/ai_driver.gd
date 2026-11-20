@@ -46,7 +46,29 @@ var _stuck_t := 0.0
 var _flip_t := 0.0
 
 
+var _held_dt := 0.0
+var _phase_n := 0
+
+
+## On an ordinary racing lap the driving decisions run every other physics tick (60 Hz, cars alternating, with the
+## banked time): the car keeps the last steering/pedal outputs in between. Pit approach, the lane, and a
+## player-held car still run every tick.
 func _physics_process(delta: float) -> void:
+	var __t := Perf.t()
+	_phase_n += 1
+	var cruising := entry != null and entry.pit_state == RaceEntry.Pit.NONE and not entry.manual and not car.locked
+	if cruising:
+		_held_dt += delta
+		if (_phase_n + entry.tick_phase) % 2 == 0:
+			_physics_tick(_held_dt)
+			_held_dt = 0.0
+	else:
+		_held_dt = 0.0
+		_physics_tick(delta)
+	Perf.add("ai_driver", __t)
+
+
+func _physics_tick(delta: float) -> void:
 	if car.locked:
 		return
 	match entry.pit_state:

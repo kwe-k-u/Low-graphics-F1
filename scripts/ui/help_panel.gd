@@ -22,10 +22,17 @@ func _process(_delta: float) -> void:
 	if show_now != visible:
 		visible = show_now
 	if visible:
-		queue_redraw()
+		if UiStyle.due(self, 5.0):
+			queue_redraw()
 
 
 func _draw() -> void:
+	var __t := Perf.t()
+	_draw_body()
+	Perf.add("draw.help_panel", __t)
+
+
+func _draw_body() -> void:
 	UiStyle.panel(self, Rect2(0, 0, W, H), Color(0.04, 0.05, 0.07, 0.94), 12, Color(0.3, 0.33, 0.4), 1)
 	UiStyle.text(self, "CONTROLS", Vector2(20, 30), 18)
 	if tp_mode:

@@ -53,6 +53,7 @@ func _on_pass(e: RaceEntry, passed: RaceEntry) -> void:
 func say(text: String, col := UiStyle.TEXT) -> void:
 	var t := Time.get_ticks_msec() / 1000.0
 	lines.append({"text": text, "born": t, "col": col})
+	queue_redraw()
 	log_all.append(text)
 	while lines.size() > KEEP:
 		lines.pop_front()
@@ -78,7 +79,9 @@ func _on_lap(e: RaceEntry) -> void:
 
 
 func _process(delta: float) -> void:
-	queue_redraw()
+	var now := Time.get_ticks_msec() / 1000.0
+	if not lines.is_empty() and now - float(lines[-1]["born"]) < SHOW_FOR + 0.5 and UiStyle.due(self, 20.0):
+		queue_redraw()
 	if race == null:
 		return
 	_clock += delta
@@ -102,6 +105,12 @@ func _process(delta: float) -> void:
 
 
 func _draw() -> void:
+	var __t := Perf.t()
+	_draw_body()
+	Perf.add("draw.commentary", __t)
+
+
+func _draw_body() -> void:
 	var t := Time.get_ticks_msec() / 1000.0
 	var shown: Array[Dictionary] = []
 	for l in lines:

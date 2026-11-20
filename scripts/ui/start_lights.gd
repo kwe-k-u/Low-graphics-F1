@@ -19,10 +19,17 @@ func _process(_delta: float) -> void:
 	var go_flash := race != null and race.state == RaceManager.State.RACING and race.race_time < 1.2
 	visible = counting or go_flash
 	if visible:
-		queue_redraw()
+		if UiStyle.due(self, 30.0):
+			queue_redraw()
 
 
 func _draw() -> void:
+	var __t := Perf.t()
+	_draw_body()
+	Perf.add("draw.start_lights", __t)
+
+
+func _draw_body() -> void:
 	if race.state != RaceManager.State.COUNTDOWN:
 		UiStyle.panel(self, Rect2(W * 0.5 - 70, 20, 140, 54), Color(0.05, 0.2, 0.08, 0.9), 10, UiStyle.GREEN, 2)
 		UiStyle.text(self, "GO!", Vector2(W * 0.5, 62), 40, UiStyle.GREEN, HORIZONTAL_ALIGNMENT_CENTER, 140.0)

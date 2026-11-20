@@ -17,10 +17,17 @@ func _init() -> void:
 func _process(_delta: float) -> void:
 	visible = engineer != null and Time.get_ticks_msec() / 1000.0 < engineer.card_until
 	if visible:
-		queue_redraw()
+		if UiStyle.due(self, 10.0):
+			queue_redraw()
 
 
 func _draw() -> void:
+	var __t := Perf.t()
+	_draw_body()
+	Perf.add("draw.strategy_card", __t)
+
+
+func _draw_body() -> void:
 	if engineer == null:
 		return
 	var lines := engineer.strategy_lines()

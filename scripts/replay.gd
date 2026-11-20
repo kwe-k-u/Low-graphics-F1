@@ -19,6 +19,12 @@ var _resume := []                              # [transform, freeze] per entry, 
 
 
 func _physics_process(delta: float) -> void:
+	var __t := Perf.t()
+	_physics_tick(delta)
+	Perf.add("replay", __t)
+
+
+func _physics_tick(delta: float) -> void:
 	if race == null:
 		return
 	if playing:

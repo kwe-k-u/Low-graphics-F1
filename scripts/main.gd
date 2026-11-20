@@ -71,6 +71,9 @@ var bench := false
 var _bench_frames := 0
 var _bench_t0 := 0
 var _bench_worst := 0.0
+var _bench_ticks0 := 0
+var _bench_len := 18.0
+var _bench_mon := [0.0, 0.0, 0.0, 0.0, 0.0]
 
 # Screenshot hook: `-- --selftest --shots=<dir>` renders a scripted tour and saves PNGs.
 var shots_dir := ""
@@ -101,6 +104,8 @@ func _ready() -> void:
 			storm_at = a.get_slice("=", 1).to_float()
 		elif a == "--bench":
 			bench = true
+		elif a.begins_with("--bench-len="):
+			_bench_len = a.get_slice("=", 1).to_float()
 		elif a.begins_with("--bot-limit="):
 			bot_limit = a.get_slice("=", 1).to_float()
 		elif a.begins_with("--quality="):
@@ -261,7 +266,7 @@ func _ready() -> void:
 		audio.setup(race, rig, weather, engineer, track)
 		if "--mute" in args:
 			audio.toggle_mute()
-	hud.overview.title = String(Circuits.get_circuit(track.circuit_idx)["name"]).to_upper()
+	hud.overview.set_title(String(Circuits.get_circuit(track.circuit_idx)["name"]).to_upper())
 	hud.results.career = career_mode or manager_mode or junior_mode
 	pause = PauseMenu.new()
 	add_child(pause)
@@ -353,6 +358,19 @@ func _ready() -> void:
 	if bench:
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		Engine.max_fps = 0
+		Perf.on = true
+		if "--perf-nohud" in args:
+			hud.visible = false
+		if "--perf-noshadow" in args:
+			weather._sun.shadow_enabled = false
+		for a in args:
+			if a.begins_with("--perf-hide="):          # comma list of Hud panel vars, e.g. tower,overview
+				for nm in a.get_slice("=", 1).split(","):
+					(hud.get(nm) as CanvasItem).visible = false
+					(hud.get(nm) as Node).process_mode = Node.PROCESS_MODE_DISABLED
+			if a.begins_with("--perf-phys="):
+				Engine.physics_ticks_per_second = a.get_slice("=", 1).to_int()
+				Engine.max_physics_steps_per_frame = 16
 
 
 func _apply_quality(level: int) -> void:
@@ -781,6 +799,12 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _physics_process(_delta: float) -> void:
+	var __t := Perf.t()
+	_physics_tick(_delta)
+	Perf.add("main", __t)
+
+
+func _physics_tick(_delta: float) -> void:
 	var car := race.player.car
 	if bot == null and race.player.manual and race.player.pit_state == RaceEntry.Pit.NONE:
 		car.driver_assists = true
@@ -1070,11 +1094,22 @@ func _process(delta: float) -> void:
 	if bench and race.is_racing() and race.race_time > 3.0:
 		if _bench_frames == 0:
 			_bench_t0 = Time.get_ticks_msec()
+			_bench_ticks0 = Engine.get_physics_frames()
+			Perf.reset()
 		_bench_frames += 1
 		_bench_worst = maxf(_bench_worst, delta)
-		if race.race_time > 18.0:
+		_bench_mon[0] += Performance.get_monitor(Performance.TIME_PROCESS)
+		_bench_mon[1] += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+		_bench_mon[2] += Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
+		_bench_mon[3] += Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)
+		_bench_mon[4] += Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)
+		if race.race_time > _bench_len:
 			var secs := (Time.get_ticks_msec() - _bench_t0) / 1000.0
-			print("[bench] quality=%d  %.1f fps avg over %.1fs  (worst frame %.0f ms)" % [quality, _bench_frames / secs, secs, _bench_worst * 1000.0])
+			var f := float(_bench_frames)
+			print("[bench] quality=%d  %.1f fps avg over %.1fs  (worst frame %.0f ms)  cars=%d  physics %d Hz" % [quality, f / secs, secs, _bench_worst * 1000.0, race.entries.size(), Engine.physics_ticks_per_second])
+			print("[bench] frame %.2f ms | process %.2f ms | physics %.2f ms (all ticks in the frame) | draw calls %.0f | primitives %.0fk | objects %.0f" % [secs * 1000.0 / f, _bench_mon[0] * 1000.0 / f, _bench_mon[1] * 1000.0 / f, _bench_mon[2] / f, _bench_mon[3] / f / 1000.0, _bench_mon[4] / f])
+			Perf.report(_bench_frames, Engine.get_physics_frames() - _bench_ticks0)
+			print("[bench] static memory %.0f MB, nodes %d" % [Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, Performance.get_monitor(Performance.OBJECT_NODE_COUNT)])
 			get_tree().quit()
 	if shots_dir == "" or _shot_busy or _shot_i >= _shots.size():
 		return

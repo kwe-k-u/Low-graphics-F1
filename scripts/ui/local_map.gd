@@ -17,6 +17,15 @@ var line: RacingLine
 var engineer: RaceEngineer
 var _origin := Vector2(W * 0.5, HEAD_H + MAP_H * 0.72)
 
+# world-XZ geometry, built once (the pit lane again when the shown car changes - Team Principal swaps)
+var _cache_n := -1
+var _road_xz := PackedVector2Array()
+var _line_seg := PackedVector2Array()     # 2 points per sample: k, k+1
+var _line_col := PackedColorArray()
+var _corner_xz: Array[PackedVector2Array] = []
+var _pit_xz := PackedVector2Array()
+var _pit_for: RaceEntry
+
 
 func _init() -> void:
 	custom_minimum_size = Vector2(W, HEAD_H + MAP_H)
@@ -25,7 +34,8 @@ func _init() -> void:
 
 
 func _process(_delta: float) -> void:
-	queue_redraw()
+	if UiStyle.due(self, 40.0):        # track-up and rotating: 40 Hz stays smooth, half the cost of 90+ fps
+		queue_redraw()
 
 
 static func severity_color(radius: float) -> Color:
@@ -45,6 +55,12 @@ static func severity_name(radius: float) -> String:
 
 
 func _draw() -> void:
+	var __t := Perf.t()
+	_draw_body()
+	Perf.add("draw.local_map", __t)
+
+
+func _draw_body() -> void:
 	if race == null or track == null:
 		return
 	var p := race.player
@@ -55,57 +71,61 @@ func _draw() -> void:
 	var origin_w := p.car.global_position
 
 	UiStyle.panel(self, Rect2(0, 0, W, HEAD_H + MAP_H), UiStyle.BG, 10)
+	_ensure_cache(p)
 
-	# --- road (behind dimmed, ahead bright)
-	var behind := PackedVector2Array()
-	var ahead := PackedVector2Array()
-	for o in range(-SAMPLES_BEHIND, SAMPLES_AHEAD + 1):
-		var m := _to_map(track.samples[(idx + o + n) % n], origin_w, fwd, right)
-		if o <= 0:
-			behind.append(m)
-		if o >= 0:
-			ahead.append(m)
-	draw_polyline(behind, Color(0.35, 0.37, 0.42, 0.7), 9.0, true)
-	draw_polyline(ahead, Color(0.62, 0.65, 0.72), 9.0, true)
-	draw_polyline(behind, Color(0.12, 0.13, 0.16), 6.0, true)
-	draw_polyline(ahead, Color(0.16, 0.17, 0.21), 6.0, true)
+	# Everything on the road is drawn in world XZ (cached once) through one transform: the GPU does the rotation, so a
+	# redraw no longer runs ~600 GDScript point transforms. Line widths are divided by SCALE to stay in pixels.
+	var r2 := Vector2(right.x, right.z)
+	var f2 := Vector2(fwd.x, fwd.z)
+	var xf := Transform2D(Vector2(r2.x, -f2.x) * SCALE, Vector2(r2.y, -f2.y) * SCALE, Vector2.ZERO)
+	xf.origin = _origin - xf.basis_xform(Vector2(origin_w.x, origin_w.z))
+	draw_set_transform_matrix(xf)
+	var k := 1.0 / SCALE
+
+	# --- road (behind dimmed, ahead bright). The wide strokes are NOT antialiased: Godot builds AA polylines from
+	# many feathered pieces, and at 6-9 px wide the stair-stepping is barely visible.
+	var behind := _ring(_road_xz, idx - SAMPLES_BEHIND, SAMPLES_BEHIND + 1)
+	var ahead := _ring(_road_xz, idx, SAMPLES_AHEAD + 1)
+	draw_polyline(behind, Color(0.35, 0.37, 0.42, 0.7), 9.0 * k, false)
+	draw_polyline(ahead, Color(0.62, 0.65, 0.72), 9.0 * k, false)
+	draw_polyline(behind, Color(0.12, 0.13, 0.16), 6.0 * k, false)
+	draw_polyline(ahead, Color(0.16, 0.17, 0.21), 6.0 * k, false)
 
 	# --- racing line overlay: green = throttle, yellow = hold, red = brake
-	if line != null and line.visible:
-		var seg := PackedVector2Array()
-		var cols := PackedColorArray()
-		for o in range(-6, SAMPLES_AHEAD):
-			var k := (idx + o + n) % n
-			seg.append(_to_map(line.points[k], origin_w, fwd, right))
-			seg.append(_to_map(line.points[(k + 1) % n], origin_w, fwd, right))
-			cols.append(line.color_for(line.actions[k]))
-		draw_multiline_colors(seg, cols, 2.5, true)
+	if line != null and line.visible and _line_col.size() == n:
+		var start := (idx - 6 + n) % n
+		var cnt := SAMPLES_AHEAD + 6
+		draw_multiline_colors(_ring(_line_seg, start * 2, cnt * 2), _ring_col(_line_col, start, cnt), 2.5 * k, true)
 
-	# --- pit lane (thin blue line) while it is in view
-	var pit_pts := PackedVector2Array()
-	for pt in p.pit_path:
-		pit_pts.append(_to_map(pt, origin_w, fwd, right))
-	draw_polyline(pit_pts, Color(0.30, 0.55, 1.0, 0.7), 2.0, true)
+	# --- pit lane (thin blue line); off-map parts are clipped
+	if _pit_xz.size() >= 2:
+		draw_polyline(_pit_xz, Color(0.30, 0.55, 1.0, 0.7), 2.0 * k, true)
 
 	# --- start/finish line
 	var rel_start := ((0 - idx + n + n / 2) % n) - n / 2
 	if rel_start >= -SAMPLES_BEHIND and rel_start <= SAMPLES_AHEAD:
-		var sp := _to_map(track.samples[0], origin_w, fwd, right)
-		var sd := _to_map(track.samples[0] + track.right_at(0) * 9.0, origin_w, fwd, right) - sp
-		draw_line(sp - sd, sp + sd, Color.WHITE, 2.5)
+		var s0 := track.samples[0]
+		var sd := track.right_at(0) * 9.0
+		draw_line(Vector2(s0.x - sd.x, s0.z - sd.z), Vector2(s0.x + sd.x, s0.z + sd.z), Color.WHITE, 2.5 * k)
 
-	# --- corners: coloured overlay + numbered badge
-	for c in track.corners:
+	# --- corners: coloured overlay (world space), then the numbered badges in screen space
+	var badges := []
+	for ci in track.corners.size():
+		var c: Dictionary = track.corners[ci]
 		var apex: int = c["apex"]
 		var rel := ((apex - idx + n + n / 2) % n) - n / 2
 		if rel < -SAMPLES_BEHIND or rel > SAMPLES_AHEAD:
 			continue
 		var col := severity_color(c["radius"])
-		var seg := PackedVector2Array()
-		for i in range(int(c["start"]), int(c["end"]) + 1):
-			seg.append(_to_map(track.samples[i % n], origin_w, fwd, right))
+		var seg: PackedVector2Array = _corner_xz[ci]
 		if seg.size() >= 2:
-			draw_polyline(seg, col, 4.0, true)
+			draw_polyline(seg, col, 4.0 * k, true)
+		badges.append([c, col])
+	draw_set_transform_matrix(Transform2D.IDENTITY)
+	for bc in badges:
+		var c: Dictionary = bc[0]
+		var col: Color = bc[1]
+		var apex: int = c["apex"]
 		var m0 := _to_map(track.samples[(apex - 1 + n) % n], origin_w, fwd, right)
 		var m1 := _to_map(track.samples[(apex + 1) % n], origin_w, fwd, right)
 		var d := (m1 - m0).normalized()
@@ -144,6 +164,52 @@ func _draw() -> void:
 		UiStyle.text(self, "ENGINEER", Vector2(10, 15), 10, Color(ncol.r, ncol.g, ncol.b, 0.8 * fade))
 		UiStyle.text(self, String(note["text"]), Vector2(10, 30), 14, Color(1, 1, 1, fade))
 	UiStyle.panel(self, Rect2(0, 0, W, HEAD_H + MAP_H), Color(0, 0, 0, 0), 10, Color(0.3, 0.33, 0.4, 0.9), 1)
+
+
+func _ensure_cache(p: RaceEntry) -> void:
+	var n := track.samples.size()
+	if _cache_n != n:
+		_cache_n = n
+		_road_xz.resize(n)
+		for i in n:
+			_road_xz[i] = Vector2(track.samples[i].x, track.samples[i].z)
+		_corner_xz.clear()
+		for c in track.corners:
+			var seg := PackedVector2Array()
+			for i in range(int(c["start"]), int(c["end"]) + 1):
+				seg.append(_road_xz[i % n])
+			_corner_xz.append(seg)
+		_line_seg.clear()
+		_line_col.clear()
+		if line != null and line.points.size() == n:
+			for i in n:
+				var a := line.points[i]
+				var b := line.points[(i + 1) % n]
+				_line_seg.append(Vector2(a.x, a.z))
+				_line_seg.append(Vector2(b.x, b.z))
+				_line_col.append(line.color_for(line.actions[i]))
+	if _pit_for != p:
+		_pit_for = p
+		_pit_xz.clear()
+		for pt in p.pit_path:
+			_pit_xz.append(Vector2(pt.x, pt.z))
+
+
+## `count` items of a ring buffer from `start` (wrapping), as one packed array.
+static func _ring(a: PackedVector2Array, start: int, count: int) -> PackedVector2Array:
+	var n := a.size()
+	start = ((start % n) + n) % n
+	if start + count <= n:
+		return a.slice(start, start + count)
+	return a.slice(start) + a.slice(0, start + count - n)
+
+
+static func _ring_col(a: PackedColorArray, start: int, count: int) -> PackedColorArray:
+	var n := a.size()
+	start = ((start % n) + n) % n
+	if start + count <= n:
+		return a.slice(start, start + count)
+	return a.slice(start) + a.slice(0, start + count - n)
 
 
 func _to_map(world: Vector3, origin_w: Vector3, fwd: Vector3, right: Vector3) -> Vector2:

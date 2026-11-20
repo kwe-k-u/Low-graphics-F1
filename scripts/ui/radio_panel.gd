@@ -44,7 +44,8 @@ func _process(_delta: float) -> void:
 	var p := engineer.race.player if engineer != null and engineer.race != null else null
 	_appeal.visible = p != null and engineer.auto_call and engineer.race.appealable(p) >= 0
 	_appeal.position = Vector2(W - 118, _appeal_y + 9)
-	queue_redraw()
+	if UiStyle.due(self, 20.0):
+		queue_redraw()
 
 
 func _urgency_color(u: int) -> Color:
@@ -52,6 +53,12 @@ func _urgency_color(u: int) -> Color:
 
 
 func _draw() -> void:
+	var __t := Perf.t()
+	_draw_body()
+	Perf.add("draw.radio_panel", __t)
+
+
+func _draw_body() -> void:
 	if engineer == null:
 		return
 	var now := Time.get_ticks_msec() / 1000.0

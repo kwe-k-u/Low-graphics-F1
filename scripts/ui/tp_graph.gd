@@ -25,7 +25,8 @@ func open_for(e: RaceEntry) -> void:
 
 func _process(_delta: float) -> void:
 	if visible:
-		queue_redraw()
+		if UiStyle.due(self, 10.0):
+			queue_redraw()
 
 
 func _gui_input(event: InputEvent) -> void:

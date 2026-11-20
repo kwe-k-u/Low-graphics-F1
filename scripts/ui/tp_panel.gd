@@ -198,8 +198,9 @@ func _process(_delta: float) -> void:
 		return
 	if not _built:
 		_build()
-	_refresh()
-	queue_redraw()
+	if UiStyle.due(self, 10.0):      # _refresh rewrites every card's text and stylebox: a layout pass each call
+		_refresh()
+		queue_redraw()
 
 
 func _refresh() -> void:

@@ -409,6 +409,12 @@ func _can(key: String, gap: float) -> bool:
 
 
 func _physics_process(delta: float) -> void:
+	var __t := Perf.t()
+	_physics_tick(delta)
+	Perf.add("race_engineer", __t)
+
+
+func _physics_tick(delta: float) -> void:
 	var p := race.player
 	_watch_state(p)
 	_watch_laps(p)
